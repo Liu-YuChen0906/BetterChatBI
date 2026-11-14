@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mini.query.schema_linking import _model_json
+from mini.runtime.structured import Score
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ def score_sql(llm: Any, question: str, sql: str, schema: str, result: dict[str, 
         "不确定时给低分并写明原因，原因必须清晰明了，对非技术人员友好。",
         f"问题：{question}\n结构：{schema}\nSQL：{sql}\n"
         f"结果列：{result.get('columns', [])}\n前五行：{preview}",
+        schema=Score,
     )
     value = answer.get("score")
     reasons = answer.get("reasons")

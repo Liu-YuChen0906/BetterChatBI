@@ -30,6 +30,11 @@ htmlcov/
 /var/analysis/
 /var/analysis-tmp/
 
+# Local Text2SQL evaluation: plans/records, scripts, cases and generated assets
+/docs/text2sql-evaluation*.md
+/scripts/text2sql_eval*
+/var/text2sql-eval*/
+
 # Frontend local tooling
 frontend/*.tsbuildinfo
 frontend/.vite/

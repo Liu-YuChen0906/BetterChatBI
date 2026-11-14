@@ -168,6 +168,9 @@ def test_real_graph_stream_reports_nodes_and_retry_without_duplicate_execution(t
         from mini.agents.main_graph import new_agent_turn
         snapshot = main._run_agent_graph(graph, new_agent_turn("How many orders?", 1),
                                          {"configurable": {"thread_id": "retry"}}, console=console)
+        assert main._pending_payload(snapshot)["kind"] == "dsl_review"
+        snapshot = main._run_agent_graph(graph, Command(resume={"decision": "approve"}),
+                                         {"configurable": {"thread_id": "retry"}}, console=console)
         assert snapshot.values["query_outcome"]["status"] == "success"
         assert calls["executed"] == ["SELECT bad", "SELECT 1 AS id"]
         text = output.getvalue()
@@ -187,6 +190,9 @@ def test_stream_resume_after_sqlite_reopen(tmp_path, monkeypatch, kind):
     console, output = capture(100)
     from mini.agents.main_graph import new_agent_turn
     first = main._run_agent_graph(graph, new_agent_turn("How many orders?", 1), config, console=console)
+    if kind == "sql_review":
+        assert main._pending_payload(first)["kind"] == "dsl_review"
+        first = main._run_agent_graph(graph, Command(resume={"decision": "approve"}), config, console=console)
     assert main._pending_payload(first)["kind"] == kind
     assert "等待输入" in output.getvalue() and "查询完成" not in output.getvalue()
     if kind == "sql_review":
@@ -197,6 +203,9 @@ def test_stream_resume_after_sqlite_reopen(tmp_path, monkeypatch, kind):
     answer = "上个月" if kind == "clarification" else {"decision": "approve"}
     try:
         snapshot = main._run_agent_graph(graph, Command(resume=answer), config, console=console)
+        if kind == "clarification":
+            assert main._pending_payload(snapshot)["kind"] == "dsl_review"
+            snapshot = main._run_agent_graph(graph, Command(resume={"decision": "approve"}), config, console=console)
         assert snapshot.values["query_outcome"]["status"] == "success"
         assert main._pending_payload(snapshot) is None
         if kind == "sql_review":
@@ -258,7 +267,7 @@ def test_cli_multiple_result_tables_and_closed_session(tmp_path, monkeypatch):
         results=[_success(), _success()],
         scores=[QualityScore(0.9, []), QualityScore(0.9, [])],
     )
-    answers = iter(["Count orders", "Monthly?", "exit"])
+    answers = iter(["Count orders", "A", "Monthly?", "A", "exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     monkeypatch.setattr(main, "create_llm", lambda: object())
     monkeypatch.setattr(main, "load_resources", lambda **kwargs: object())
@@ -296,7 +305,7 @@ def test_cli_resume_between_rounds(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "uuid4", lambda: SimpleNamespace(hex="saved-conversation"))
     checkpoint = tmp_path / "checkpoints.sqlite"
     monkeypatch.setattr("sys.argv", ["main.py", "--checkpoint", str(checkpoint)])
-    answers = iter(["Count orders"])
+    answers = iter(["Count orders", "A"])
     def read_first(_):
         try:
             return next(answers)
@@ -310,7 +319,7 @@ def test_cli_resume_between_rounds(tmp_path, monkeypatch):
         assert "任务已保存" in output.getvalue()
         assert calls["executed"] == ["SELECT 1 AS first"]
         monkeypatch.setattr("sys.argv", ["main.py", "--resume", "saved-conversation", "--checkpoint", str(checkpoint)])
-        answers = iter(["Monthly?", "quit"])
+        answers = iter(["Monthly?", "A", "quit"])
         monkeypatch.setattr("builtins.input", lambda _: next(answers))
         main.main()
         assert calls["executed"] == ["SELECT 1 AS first", "SELECT 2 AS second"]

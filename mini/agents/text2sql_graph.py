@@ -1,9 +1,11 @@
 """用 LangGraph 编排 Mini Text2SQL 的澄清、选表、执行修复与人工审核。"""
 
+import logging
 from typing import Any, TypedDict
 
 from mini.query.database import QueryResult
-from mini.query.generate_sql import generate_sql, regenerate_sql, revise_sql
+from mini.query.business_dsl import DSL_DRAFT_ERROR, approved_dsl_request, draft_business_dsl
+from mini.query.generate_sql import generate_sql, regenerate_sql
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from mini.runtime.resources import RuntimeResources
@@ -16,6 +18,7 @@ from mini.runtime.limits import ExecutionBudgetExceeded
 MAX_SQL_RETRIES = 3
 MAX_CLARIFICATIONS = 2
 CONFIDENCE_THRESHOLD = 0.7
+logger = logging.getLogger(__name__)
 
 
 class SQLState(TypedDict, total=False):
@@ -36,6 +39,8 @@ class SQLState(TypedDict, total=False):
     real: dict[str, list[str]]
     rewrite_question: str
     sql_context: str
+    dsl: dict[str, Any]
+    dsl_approved: bool
     sql: str
     result: QueryResult | None
     repairable_error: bool
@@ -63,6 +68,8 @@ def new_text2sql_turn(question: str, *, context: str = "") -> SQLState:
         "real": {},
         "rewrite_question": "",
         "sql_context": "",
+        "dsl": {},
+        "dsl_approved": False,
         "sql": "",
         "result": None,
         "repairable_error": False,
@@ -111,7 +118,7 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
         for answer in state.get("clarification_history", []):
             question += f"\n用户补充：{answer}"
         for feedback in state.get("schema_feedback_history", []):
-            question += f"\n用户对选表的修正：{feedback}"
+            question += f"\n用户对查询口径或选表的修正：{feedback}"
         if state.get("context"):
             question = f"已完成查询历史：\n{state['context']}\n当前用户问题：{question}"
         try:
@@ -194,14 +201,53 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
             return {"status": "error", "error": f"SQL 上下文构造失败：{exc}"}
         return {"status": "context_ready", "sql_context": context}
 
-    def generate_node(state: SQLState) -> dict[str, Any]:
-        """用途：让模型根据改写问题和结构上下文生成初版 SQL。
-
-        参数输入：state 含 rewrite_question 和 sql_context。
-        输出：非空 SQL 与 sql_ready 状态；模型异常或空结果转为错误状态。
-        """
+    def draft_dsl_node(state: SQLState) -> dict[str, Any]:
         try:
-            sql = generate_sql(state["rewrite_question"], state["sql_context"], resources.llm, resources.adapter.dialect)
+            dsl = draft_business_dsl(
+                state["rewrite_question"], state["sql_context"], state.get("dsl", {}),
+                state.get("human_feedback", ""), resources.llm,
+            )
+        except ExecutionBudgetExceeded:
+            raise
+        except Exception as exc:
+            logger.warning("Business DSL drafting failed (%s)", type(exc).__name__)
+            return {"status": "error", "error": DSL_DRAFT_ERROR}
+        return {
+            "status": "needs_dsl_review", "dsl": dsl, "dsl_approved": False,
+            "sql": "", "result": None, "human_decision": "",
+        }
+
+    def review_dsl_node(state: SQLState) -> dict[str, Any]:
+        feedback = interrupt({
+            "kind": "dsl_review", "question": state["rewrite_question"], "dsl": state["dsl"],
+            "options": ["approve", "edit_dsl", "reject", "exit"],
+        })
+        decision = feedback.get("decision") if isinstance(feedback, dict) else None
+        if decision == "approve":
+            return {"status": "dsl_approved", "dsl_approved": True, "human_feedback": ""}
+        if decision == "edit_dsl":
+            note = feedback.get("feedback")
+            if not isinstance(note, str) or not note.strip():
+                return {"status": "error", "error": "请填写自然语言修改说明。"}
+            note = note.strip()
+            return {
+                "status": "needs_relink", "human_feedback": note,
+                "schema_feedback_history": [*state.get("schema_feedback_history", []), note],
+            }
+        if decision == "reject":
+            return {"status": "rejected", "error": "业务 DSL 已拒绝，本次查询结束。"}
+        if decision == "exit":
+            return {"status": "cancelled", "session_closed": True, "error": "用户已结束会话。"}
+        return {"status": "error", "error": "业务 DSL 审核决定无效。"}
+
+    def generate_node(state: SQLState) -> dict[str, Any]:
+        """将确认过的 DSL 转为数据库方言的 SQL。"""
+        if not state.get("dsl_approved"):
+            return {"status": "needs_dsl_draft"}
+        try:
+            sql = generate_sql(
+                approved_dsl_request(state["dsl"]), state["sql_context"], resources.llm, resources.adapter.dialect,
+            )
         except ExecutionBudgetExceeded:
             raise
         except Exception as exc:
@@ -216,10 +262,12 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
         参数输入：state 含问题、上下文和 errors 列表中的最近一项。
         输出：修复后的 SQL，并将 retry_count 加一；失败时返回错误状态。
         """
+        if not state.get("dsl_approved"):
+            return {"status": "needs_dsl_draft"}
         previous = state["errors"][-1]
         try:
             sql = regenerate_sql(
-                state["rewrite_question"], state["sql_context"], previous["sql"], previous["error"], resources.llm,
+                approved_dsl_request(state["dsl"]), state["sql_context"], previous["sql"], previous["error"], resources.llm,
                 resources.adapter.dialect,
             )
         except ExecutionBudgetExceeded:
@@ -230,31 +278,14 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
             return {"status": "error", "error": "模型未能修复 SQL。"}
         return {"status": "sql_ready", "sql": sql, "retry_count": state.get("retry_count", 0) + 1}
 
-    def revise_node(state: SQLState) -> dict[str, Any]:
-        """用途：根据人工自然语言反馈让模型重写 SQL，再交给执行节点。
-
-        参数输入：state 含原问题、上下文、旧 SQL 和 human_feedback。
-        输出：模型生成的新 SQL；模型失败或返回空文本时写入错误状态。
-        """
-        try:
-            sql = revise_sql(
-                state["rewrite_question"], state["sql_context"], state["sql"], state["human_feedback"], resources.llm,
-                resources.adapter.dialect,
-            )
-        except ExecutionBudgetExceeded:
-            raise
-        except Exception as exc:
-            return {"status": "error", "error": f"人工反馈后的 SQL 重写失败：{exc}"}
-        if not sql or sql.lower() == "null":
-            return {"status": "error", "error": "模型未能根据人工反馈生成 SQL。"}
-        return {"status": "sql_ready", "sql": sql}
-
     def execute_node(state: SQLState) -> dict[str, Any]:
         """用途：通过只读执行器运行当前 SQL，并记录结果或错误。
 
         参数输入：state 的 sql 是当前待运行语句；适配器来自闭包资源。
         输出：result 与其 status；非成功结果还会追加 errors，异常转为 fatal。
         """
+        if not state.get("dsl_approved"):
+            return {"status": "needs_dsl_draft"}
         try:
             outcome = resources.adapter.execute_readonly(state["sql"])
         except ExecutionBudgetExceeded:
@@ -278,6 +309,8 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
         参数输入：state 含执行 status、result 错误信息及 retry_count。
         输出：str，取 score、regenerate 或 end；仅适配器标记的错误可重试。
         """
+        if state.get("status") == "needs_dsl_draft":
+            return "draft_dsl"
         if state.get("status") == "success":
             return "score"
         if state.get("status") != "error":
@@ -295,10 +328,9 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
         参数输入：state 含问题、SQL、结构上下文和执行结果。
         输出：confidence 与原因；评分异常时分数为 None，并记录失败原因。
         """
+        intent = approved_dsl_request(state["dsl"]) if state.get("dsl_approved") else state["rewrite_question"]
         try:
-            evaluated = score_sql(
-                resources.llm, state["rewrite_question"], state["sql"], state["sql_context"], state["result"]
-            )
+            evaluated = score_sql(resources.llm, intent, state["sql"], state["sql_context"], state["result"])
             return {"confidence": evaluated.score, "confidence_reasons": evaluated.reasons}
         except ExecutionBudgetExceeded:
             raise
@@ -349,6 +381,7 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
             update: dict[str, Any] = {
                 "human_decision": decision,
                 "human_feedback": human_feedback.strip(),
+                "dsl_approved": False,
                 "status": "needs_sql_revision" if decision == "edit_sql" else "needs_relink",
             }
             if decision == "edit_schema":
@@ -386,11 +419,13 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
             return "regenerate"
         return "end"
 
+    # Keep the existing generate, revise and execute node names for saved checkpoints.
     graph = StateGraph(SQLState)
     for name, node in (
         ("extract", extract_node), ("clarify", clarify_node), ("link", link_node),
         ("context", context_node), ("generate", generate_node), ("regenerate", regenerate_node),
-        ("revise", revise_node),
+        ("draft_dsl", draft_dsl_node), ("review_dsl", review_dsl_node),
+        ("revise", draft_dsl_node),
         ("execute", execute_node), ("score", score_node), ("review", review_node),
         ("finalize", finalize_node),
     ):
@@ -399,11 +434,19 @@ def build_text2sql_graph(resources: RuntimeResources, checkpointer: Any):
     graph.add_conditional_edges("extract", route_extraction, {"clarify": "clarify", "link": "link", "end": END})
     graph.add_conditional_edges("clarify", lambda s: "extract" if s.get("status") == "clarified" else "end", {"extract": "extract", "end": END})
     graph.add_conditional_edges("link", lambda s: "context" if s.get("status") == "linked" else "end", {"context": "context", "end": END})
-    graph.add_conditional_edges("context", lambda s: "generate" if s.get("status") == "context_ready" else "end", {"generate": "generate", "end": END})
-    graph.add_conditional_edges("generate", lambda s: "execute" if s.get("status") == "sql_ready" else "end", {"execute": "execute", "end": END})
-    graph.add_conditional_edges("regenerate", lambda s: "execute" if s.get("status") == "sql_ready" else "end", {"execute": "execute", "end": END})
-    graph.add_conditional_edges("revise", lambda s: "execute" if s.get("status") == "sql_ready" else "end", {"execute": "execute", "end": END})
-    graph.add_conditional_edges("execute", route_execution, {"score": "score", "regenerate": "regenerate", "end": END})
+    graph.add_conditional_edges("context", lambda s: s.get("status"), {"context_ready": "draft_dsl", "error": END})
+    for node in ("draft_dsl", "revise"):
+        graph.add_conditional_edges(node, lambda s: s.get("status"), {"needs_dsl_review": "review_dsl", "error": END})
+    graph.add_conditional_edges("review_dsl", lambda s: s.get("status"), {
+        "dsl_approved": "generate", "needs_relink": "extract", "error": END, "rejected": END, "cancelled": END,
+    })
+    for node in ("generate", "regenerate"):
+        graph.add_conditional_edges(node, lambda s: s.get("status"), {
+            "sql_ready": "execute", "needs_dsl_draft": "draft_dsl", "error": END,
+        })
+    graph.add_conditional_edges("execute", route_execution, {
+        "score": "score", "regenerate": "regenerate", "draft_dsl": "draft_dsl", "end": END,
+    })
     graph.add_conditional_edges("score", route_score, {"review": "review", "finalize": "finalize"})
     graph.add_conditional_edges("review", route_review, {"revise": "revise", "extract": "extract", "regenerate": "regenerate", "finalize": "finalize", "end": END})
     graph.add_edge("finalize", END)

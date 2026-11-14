@@ -22,11 +22,13 @@ NODE_LABELS = {
     "agent": "主 Agent", "run_text2sql": "调用 Text2SQL",
     "extract": "理解问题", "clarify": "澄清问题", "link": "选择表和字段",
     "context": "构造上下文", "generate": "生成 SQL", "regenerate": "修复 SQL",
-    "revise": "按反馈重写 SQL", "execute": "执行 SQL", "score": "评估 SQL", "review": "人工审核",
+    "draft_dsl": "拟定业务 DSL", "review_dsl": "确认业务 DSL",
+    "revise": "修订业务 DSL", "execute": "执行 SQL", "score": "评估 SQL", "review": "人工审核",
 }
 REVIEW_CHOICES = {
     "A": ("approve", "通过"), "B": ("edit_sql", "重写 SQL"),
     "C": ("edit_schema", "重新选表"), "D": ("reject", "拒绝"), "E": ("exit", "退出"),
+    "F": ("edit_dsl", "修改查询口径"),
 }
 
 
@@ -169,14 +171,27 @@ def show_review(payload: dict, *, console: Console | None = None) -> None:
     """渲染审核信息和允许的选项，不收集或修改审核决定。"""
     console = console or create_console()
     console.print()
-    show_notice("SQL 需要人工审核", "paused", console=console)
+    is_dsl = payload.get("kind") == "dsl_review"
+    show_notice("这次要查的是这些吗？" if is_dsl else "SQL 需要人工审核", "paused", console=console)
     console.print(_text(f"问题：{payload.get('question', '')}", console))
-    if payload.get("sql"):
-        show_sql(payload["sql"], console=console)
-    _show_score(payload.get("confidence"), payload.get("reasons") or [], console)
-    console.print(_text("结果预览（最多 5 行）", console, "bold"))
-    console.print(build_result_table(payload.get("columns") or [], payload.get("result_preview") or [], console=console))
-    allowed = set(payload.get("options", [choice[0] for choice in REVIEW_CHOICES.values()]))
+    if is_dsl:
+        plan = payload["dsl"]
+        for key, label in (
+            ("metrics", "你会看到"), ("filters", "哪些数据算进去"), ("source", "数据来自哪里"),
+            ("grouping", "按什么分别看"), ("ordering", "结果怎么排"), ("limit", "最多看多少条"),
+        ):
+            value = plan[key]
+            if value:
+                display = "；".join(value) if isinstance(value, list) else f"{value} 条" if key == "limit" else value
+                console.print(_text(f"{label}：{display}", console))
+        console.print(_text("你确认后，我再开始查。", console))
+    else:
+        if payload.get("sql"):
+            show_sql(payload["sql"], console=console)
+        _show_score(payload.get("confidence"), payload.get("reasons") or [], console)
+        console.print(_text("结果预览（最多 5 行）", console, "bold"))
+        console.print(build_result_table(payload.get("columns") or [], payload.get("result_preview") or [], console=console))
+    allowed = set(payload.get("options", [choice[0] for choice in REVIEW_CHOICES.values() if choice[0] != "edit_dsl"]))
     console.print()
     for letter, (decision, label) in REVIEW_CHOICES.items():
         if decision in allowed:

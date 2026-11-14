@@ -1,12 +1,12 @@
 """提取问题意图、检索候选表与字段，并校验模型的选表结果。"""
 
-import json
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
 from mini.query.catalog import FileCatalog
+from mini.runtime.structured import Extraction, Clarification, Selection, structured_call
 from mini.query.database import DatabaseAdapter
 from langchain_core.messages import HumanMessage, SystemMessage
 from mini.runtime.notices import show_retrieval_warning
@@ -51,28 +51,8 @@ class LinkResult:
     real: dict[str, set[str]]
 
 
-def _model_json(llm: Any, system_prompt: str, user_prompt: str) -> dict[str, Any]:
-    """用途：调用模型，并将返回的文本解析为 JSON 对象。
-
-    参数输入：
-        llm（Any）：实现 invoke(messages) 的聊天模型对象；调用结果需有 content 属性。
-        system_prompt（str）：约束模型任务和输出格式的系统提示文本。
-        user_prompt（str）：本次要处理的问题或附带纠错信息的用户提示文本。
-    输出：
-        dict[str, Any]：模型文本解析后的 JSON 对象；允许外层有 ```json 代码围栏。
-    异常：非文本内容或 JSON 顶层不是对象时抛 ValueError；JSON 语法错误时
-        json.loads 会抛 JSONDecodeError（它也是 ValueError 的子类）。
-    """
-    content = llm.invoke([SystemMessage(system_prompt), HumanMessage(user_prompt)]).content
-    if not isinstance(content, str):
-        raise ValueError("模型没有返回文本 JSON。")
-    text = content.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
-    result = json.loads(text)
-    if not isinstance(result, dict):
-        raise ValueError("模型必须返回 JSON 对象。")
-    return result
+def _model_json(llm: Any, system_prompt: str, user_prompt: str, schema=Extraction) -> dict[str, Any]:
+    return structured_call(llm, schema, system_prompt, user_prompt).model_dump()
 
 
 def extract_question(llm: Any, question: str) -> QuestionInfo:
@@ -131,6 +111,7 @@ def extract_question_for_graph(llm: Any, question: str) -> tuple[QuestionInfo | 
         "当前问题明确提出的新条件优先；独立新问题不继承历史条件。"
         "rewrite_question 必须是可独立执行的完整问题，不要把历史原样附在前面。",
         question,
+        schema=Clarification,
     )
     needs_clarification = result.get("needs_clarification")
     if not isinstance(needs_clarification, bool):
@@ -359,7 +340,7 @@ class SchemaLinker:
         error = ""
         for _ in range(2):
             try:
-                result = _model_json(self.llm, system_prompt, f"Question: {info.rewrite_question}\n{error}")
+                result = _model_json(self.llm, system_prompt, f"Question: {info.rewrite_question}\n{error}", schema=Selection)
                 selected = _validate_selection(result.get("tables"), candidates)
                 return LinkResult(info.rewrite_question, selected, real)
             except ValueError as exc:

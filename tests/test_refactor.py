@@ -35,13 +35,20 @@ class FakeLLM:
         self.responses = list(responses)
         self.calls = []
 
+    def with_structured_output(self, schema, **kwargs):
+        from langchain_core.runnables import RunnableLambda
+        def run(messages):
+            self.calls.append((messages[0].content, messages[-1].content))
+            return schema.model_validate(self.responses.pop(0))
+        return RunnableLambda(run)
+
     def invoke(self, messages):
         """用途：模拟一次聊天模型调用并记录实际提示词。
 
         参数输入：messages（list）含系统消息与用户消息，各自有 content 属性。
         输出：SimpleNamespace，其 content（str）为下一份响应的 JSON 文本。
         """
-        self.calls.append((messages[0].content, messages[1].content))
+        self.calls.append((messages[0].content, messages[-1].content))
         return SimpleNamespace(content=json.dumps(self.responses.pop(0)))
 
 
@@ -155,10 +162,11 @@ def test_link_and_context_match_before_refactor():
         ("Customers", ["customer_name", "customer_id"]),
         ("Orders", ["order_status", "customer_id"]),
     ]
-    assert [digest(system + "\x00" + user) for system, user in llm.calls] == [
-        "33997bb922a5d7c88430e90705d0e913501a4b4e4d659767ae6c659022557891",
-        "2ddd587c20e4bdf6f8d2c28733aa7153031d014607b68c241f54d83253aca71a",
-    ]
+    # Prompt now includes the explicit output schema; preserve business constraints rather than bytes.
+    assert 'rewrite_question' in llm.calls[0][0]
+    assert '只能使用列出的表和字段' in llm.calls[1][0]
+    assert 'Customers' in llm.calls[1][0] and 'Orders' in llm.calls[1][0]
+    assert llm.calls[0][1] == 'Show customer name and order status'
     assert digest(context) == "7c71957113719e4c4af4045ce412eb92ac5ada9d8bb3995c47abcd5b94b28749"
     assert indexes.columns.calls == [("similarity", "customer_name order_status", 12)]
     assert indexes.table_selection_example.calls == [("mmr", "customer_name order_status", 5, 20)]

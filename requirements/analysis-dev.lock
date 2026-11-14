@@ -134,3 +134,8 @@ websockets==17.4
 xxhash==4.0.2
 yarl==1.25.1
 zstandard==0.25.0
+
+# Long-term memory integration (validated with the core pins above)
+langmem==0.0.30
+trustcall==0.0.39
+dydantic==0.0.8

@@ -30,20 +30,20 @@ EXIT_COMMANDS = {"exit", "quit"}
 
 
 def _request_feedback(payload: dict, *, console: Console | None = None) -> str | dict[str, str]:
-    """展示澄清或审核，收集一次反馈；保持原有 A～E 输入协议。"""
+    """展示澄清或审核，收集一次反馈；使用菜单字母输入。"""
     console = console or create_console()
     if payload.get("kind") == "clarification":
         show_notice(f"需要澄清：{payload['question']}", "paused", console=console)
         return ask_text("你的回答：", console=console).strip()
     show_review(payload, console=console)
-    allowed = set(payload.get("options", [choice[0] for choice in REVIEW_CHOICES.values()]))
+    allowed = set(payload.get("options", [choice[0] for choice in REVIEW_CHOICES.values() if choice[0] != "edit_dsl"]))
     while True:
         letter = ask_text("请选择选项字母：", console=console).strip().upper()
         if letter in REVIEW_CHOICES and REVIEW_CHOICES[letter][0] in allowed:
             decision = REVIEW_CHOICES[letter][0]
             break
         show_notice("请输入菜单中显示的选项字母。", "warning", console=console)
-    if decision in {"edit_sql", "edit_schema"}:
+    if decision in {"edit_dsl", "edit_sql", "edit_schema"}:
         while True:
             feedback = ask_text("请用自然语言说明需要修改的内容：", console=console).strip()
             if feedback:
@@ -71,7 +71,13 @@ def _stage_summary(node: str, update: dict) -> tuple[str, str]:
         return "complete", "已选：" + "、".join(item["table"] for item in update.get("selected", []))
     if node == "context":
         return "complete", "表结构、业务规则与相关示例已整理。"
-    if node in {"generate", "regenerate", "revise"}:
+    if status == "needs_dsl_draft":
+        return "warning", "本次查询需要先确认业务 DSL。"
+    if status == "needs_dsl_review":
+        return "complete", "业务 DSL 已拟定，等待人工确认。"
+    if node == "review_dsl":
+        return "complete", "查询口径已确认。" if status == "dsl_approved" else "已收到修改意见。"
+    if node in {"generate", "regenerate"}:
         suffix = f" · 已用修复次数 {update['retry_count']}" if "retry_count" in update else ""
         return "complete", "SQL 已生成" + suffix
     if node == "execute":
@@ -168,7 +174,9 @@ def _drive_agent(args, question: str | None, console: Console) -> None:
         会话退出时写入结束状态，避免之后继续追问。
     """
     thread_id = args.resume or uuid4().hex
-    config = {"configurable": {"thread_id": thread_id}}
+    from mini.runtime.memory_config import MemoryConfig
+    memory_policy = MemoryConfig.from_env()
+    config = {"configurable": memory_policy.configurable(thread_id)}
     if not args.resume:
         show_task(thread_id, question or "", console=console)
     show_notice("正在准备主 Agent 模型…", console=console)
@@ -180,7 +188,7 @@ def _drive_agent(args, question: str | None, console: Console) -> None:
         analysis = load_analysis_service(llm, factory)
         graph = build_agent_graph(
             llm, SqliteSaver(connection), history,
-            factory, **({"analysis_service": analysis} if analysis is not None else {}),
+            factory, memory_policy=memory_policy, **({"analysis_service": analysis} if analysis is not None else {}),
         )
         if args.resume:
             snapshot = graph.get_state(config)

@@ -13,7 +13,10 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from mini.agents.main_graph import build_agent_graph, new_agent_turn
+from mini.query.business_dsl import DSL_DRAFT_ERROR
 from mini.runtime.query_history import QueryHistory
+from mini.runtime.memory import MemoryStore, memory_scope
+from mini.runtime.memory_config import MemoryConfig
 from mini.runtime.resources import PROJECT_DIR, create_llm, load_resources
 
 
@@ -67,6 +70,7 @@ class WebSessionService:
         query_resources_factory: Any = None,
         analysis_service: Any = None,
         analysis_store: Any = None,
+        memory_policy: MemoryConfig | None = None,
     ):
         """初始化检查点、成功查询历史和主图，并标记遗留运行请求。"""
         self.path = Path(path)
@@ -76,6 +80,8 @@ class WebSessionService:
         self.connection.execute("PRAGMA busy_timeout=5000")
         self._init_tables()
         self.history = QueryHistory(self.path)
+        self.memory_policy = memory_policy or MemoryConfig.from_env()
+        self.memory_store = MemoryStore(self.path, self.memory_policy)
         self.llm = llm if llm is not None else create_llm()
         factory = query_resources_factory or (lambda: load_resources(llm=self.llm))
         if analysis_service is None:
@@ -84,7 +90,7 @@ class WebSessionService:
         self.analysis = analysis_service
         from mini.analysis.delegation import load_analysis_store
         self.analysis_store = analysis_store or (self.analysis.store if self.analysis else load_analysis_store())
-        self.graph = build_agent_graph(self.llm, SqliteSaver(self.connection), self.history, factory, analysis_service=self.analysis)
+        self.graph = build_agent_graph(self.llm, SqliteSaver(self.connection), self.history, factory, analysis_service=self.analysis, memory_policy=self.memory_policy)
         # The previous process cannot still be running after a fresh startup.
         with self._db() as db:
             db.execute("UPDATE web_sessions SET status='interrupted', updated_at=? WHERE status='running'", (_now(),))
@@ -163,6 +169,10 @@ class WebSessionService:
              "payload": json.loads(row["payload"])}
             for row in messages
         ]
+        for message in output["messages"]:
+            payload = message["payload"]
+            if message["kind"] == "error" and str(payload.get("message", "")).startswith("业务 DSL 生成失败："):
+                payload["message"] = DSL_DRAFT_ERROR
         if self.analysis and output['status'] in ('running','pending'):
             snapshot = self.graph.get_state({'configurable':{'thread_id':session_id}})
             if snapshot.values.get('turn_id') == output['turn_id']:
@@ -186,12 +196,35 @@ class WebSessionService:
             self.get_session(session_id)
             if self.analysis_store:
                 self.analysis_store.delete_session(session_id)
+            self.memory_store.clear(memory_scope({"configurable": {"thread_id": session_id}}))
             self.graph.checkpointer.delete_thread(session_id)
             with self._db() as db:
                 for table, column in (("web_sessions","id"), ("web_messages","session_id"),
                                       ("web_requests","session_id"), ("successful_queries","session_id")):
                     db.execute(f"DELETE FROM {table} WHERE {column}=?", (session_id,))
             return {"status":"deleted"}
+        finally:
+            self._execution.release()
+
+    def memories(self, session_id: str, offset: int = 0, limit: int = 50):
+        self.get_session(session_id)
+        scope = memory_scope({"configurable": self.memory_policy.configurable(session_id)})
+        return {"enabled": self.memory_policy.enabled,
+                "scope": "user" if self.memory_policy.user_id else "session",
+                "items": self.memory_store.list(scope, offset, limit)}
+
+    def edit_memory(self, session_id: str, action: str, content: str = "", memory_id: str = ""):
+        if not self._execution.acquire(blocking=False):
+            raise ServiceError(409, "执行期间不能修改记忆。")
+        try:
+            session = self.get_session(session_id)
+            scope = memory_scope({"configurable": self.memory_policy.configurable(session_id)})
+            if action == "clear":
+                return {"deleted": self.memory_store.clear(scope)}
+            try:
+                return self.memory_store.manage(scope, action, content, memory_id, session_id, session["turn_id"])
+            except ValueError as exc:
+                raise ServiceError(422, str(exc)) from exc
         finally:
             self._execution.release()
 
@@ -299,16 +332,16 @@ class WebSessionService:
                         feedback_value = payload["answer"].strip()
                         action = {"answer": feedback_value}
                         action_kind = "clarification_answer"
-                    elif pending["kind"] == "sql_review":
+                    elif pending["kind"] in {"dsl_review", "sql_review"}:
                         decision = payload["decision"]
                         if decision not in pending.get("options", []):
                             raise ServiceError(422, "审核决定无效。")
-                        if decision in {"edit_sql", "edit_schema"} and (
+                        if decision in {"edit_dsl", "edit_sql", "edit_schema"} and (
                             not isinstance(payload["feedback"], str) or not payload["feedback"].strip()
                         ):
                             raise ServiceError(422, "请填写自然语言修改说明。")
                         feedback_value = {"decision": decision}
-                        if decision in {"edit_sql", "edit_schema"}:
+                        if decision in {"edit_dsl", "edit_sql", "edit_schema"}:
                             feedback_value["feedback"] = payload["feedback"].strip()
                         action = feedback_value
                         action_kind = "review_action"
@@ -362,7 +395,7 @@ class WebSessionService:
                  payload: dict, turn_id: int, *, retry: bool = False,
                  starting_checkpoint: str | None = None) -> None:
         """驱动主图，将最终结果或暂停交互转换成持久页面消息。"""
-        config = {"configurable": {"thread_id": session_id, "request_id": request_id}}
+        config = {"configurable": {**self.memory_policy.configurable(session_id), "request_id": request_id}}
         try:
             if retry:
                 snapshot = self.graph.get_state(config)
@@ -396,6 +429,9 @@ class WebSessionService:
                     )
                 else:
                     values = dict(snapshot.values)
+                    if values.get('context_warning'):
+                        self._add_message(db, session_id, turn_id, 'assistant', 'text',
+                                          {'content': values['context_warning']})
                     outcome = values.get("query_outcome")
                     analysis = values.get("analysis_outcome")
                     if analysis is not None:

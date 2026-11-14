@@ -20,6 +20,12 @@ class MessageInput(BaseModel):
     request_id: str
 
 
+class MemoryInput(BaseModel):
+    action: str
+    content: str = ""
+    memory_id: str = ""
+
+
 class ResumeInput(BaseModel):
     """恢复澄清或审核暂停点所需的交互 ID 与用户决定。"""
 
@@ -81,6 +87,16 @@ def create_app(service_factory: Callable[[], WebSessionService] | None = None) -
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str):
         return await call(service().delete_session, session_id)
+
+    @app.get("/api/sessions/{session_id}/memories")
+    async def memories(session_id: str, offset: int = 0, limit: int = 50):
+        if offset < 0 or not 1 <= limit <= 100:
+            raise HTTPException(422, "分页参数无效")
+        return await call(service().memories, session_id, offset, limit)
+
+    @app.post("/api/sessions/{session_id}/memories")
+    async def edit_memory(session_id: str, body: MemoryInput):
+        return await call(service().edit_memory, session_id, body.action, body.content, body.memory_id)
 
     @app.post("/api/sessions/{session_id}/messages")
     async def send_message(session_id: str, body: MessageInput):

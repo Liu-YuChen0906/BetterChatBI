@@ -42,7 +42,7 @@ def _make_graph(tmp_path, monkeypatch, *, extracts=None, sqls=None, results=None
     sqls = list(sqls or ["SELECT 1 AS id"])
     results = list(results or [_success()])
     scores = list(scores or [QualityScore(0.9, ["matches intent"])])
-    calls = {"extract": [], "link": [], "context": [], "generated": [], "revised": [], "executed": [], "dialects": []}
+    calls = {"extract": [], "link": [], "context": [], "generated": [], "drafted": [], "executed": [], "dialects": []}
 
     def extract(llm, question):
         """用途：模拟问题提取并记录输入。
@@ -84,10 +84,10 @@ def _make_graph(tmp_path, monkeypatch, *, extracts=None, sqls=None, results=None
         calls["context"].append(link)
         return "Table: Orders"
 
-    def revise(question, schema, old, feedback, llm, dialect="sqlite"):
-        """记录人工反馈，并返回下一条模拟模型生成的 SQL。"""
-        calls["revised"].append((question, schema, old, feedback))
-        return generate(question, schema, llm)
+    def draft(question, context, previous, feedback, llm):
+        calls["drafted"].append((question, feedback))
+        return {"source": "订单", "metrics": [feedback or question], "filters": [],
+                "grouping": [], "ordering": [], "limit": None}
 
     def execute(sql, row_limit=100, timeout_seconds=2.0):
         """用途：模拟 SQL 执行并记录被执行的语句。
@@ -115,7 +115,7 @@ def _make_graph(tmp_path, monkeypatch, *, extracts=None, sqls=None, results=None
     monkeypatch.setattr(text2sql_graph, "build_sql_context", context)
     monkeypatch.setattr(text2sql_graph, "generate_sql", generate)
     monkeypatch.setattr(text2sql_graph, "regenerate_sql", lambda question, schema, old, error, llm, dialect: generate(question, schema, llm, dialect))
-    monkeypatch.setattr(text2sql_graph, "revise_sql", revise)
+    monkeypatch.setattr(text2sql_graph, "draft_business_dsl", draft)
     monkeypatch.setattr(text2sql_graph, "score_sql", score)
     adapter = SimpleNamespace(dialect=dialect, execute_readonly=execute)
     calls["adapter"] = adapter
@@ -127,12 +127,23 @@ def _make_graph(tmp_path, monkeypatch, *, extracts=None, sqls=None, results=None
     return text2sql_graph.build_text2sql_graph(resources, SqliteSaver(connection)), connection, calls
 
 
+def approve_dsl(graph, state, config):
+    interrupts = state.get("__interrupt__", [])
+    if interrupts and interrupts[0].value["kind"] == "dsl_review":
+        return graph.invoke(Command(resume={"decision": "approve"}), config=config)
+    return state
+
+
+def invoke_query(graph, inputs, config):
+    return approve_dsl(graph, graph.invoke(inputs, config=config), config)
+
+
 def _start(graph, thread="test"):
     """用途：用固定问题和初始状态启动一次图运行。
 
     参数输入：graph 为已编译图，thread 为检查点任务 ID；输出：图返回的状态。
     """
-    return graph.invoke(text2sql_graph.new_text2sql_turn("How many orders?"), config={"configurable": {"thread_id": thread}})
+    return invoke_query(graph, text2sql_graph.new_text2sql_turn("How many orders?"), {"configurable": {"thread_id": thread}})
 
 
 def _resume(graph, value, thread="test"):
@@ -140,7 +151,7 @@ def _resume(graph, value, thread="test"):
 
     参数输入：graph 为图，value 为回答或审核决定，thread 为任务 ID；输出：新状态。
     """
-    return graph.invoke(Command(resume=value), config={"configurable": {"thread_id": thread}})
+    return invoke_query(graph, Command(resume=value), {"configurable": {"thread_id": thread}})
 
 
 def test_normal_flow_extracts_only_once(tmp_path, monkeypatch):
@@ -155,6 +166,45 @@ def test_normal_flow_extracts_only_once(tmp_path, monkeypatch):
         assert state["sql"] == "SELECT 1 AS id"
         assert len(calls["extract"]) == len(calls["link"]) == 1
         assert "successful_turns" not in state and "last_successful_question" not in state
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("来自订单记录", "来自订单记录"),
+    (["来自订单记录", "按订单编号对应付款记录"], "来自订单记录；按订单编号对应付款记录"),
+    (["来自订单记录", 123], None),
+])
+def test_business_dsl_source_is_normalized_before_review(tmp_path, monkeypatch, source, expected):
+    from langchain_core.output_parsers import PydanticOutputParser
+    from langchain_core.runnables import RunnableLambda
+    from mini.query.business_dsl import DSL_DRAFT_ERROR, draft_business_dsl
+
+    class Model:
+        def with_structured_output(self, schema, **kwargs):
+            payload = {
+                "source": source, "metrics": ["已付款订单数"], "filters": ["只看 2025 年"],
+                "grouping": ["按月"], "ordering": [], "limit": None,
+            }
+            return RunnableLambda(lambda _: json.dumps(payload)) | PydanticOutputParser(pydantic_object=schema)
+
+    graph, connection, calls = _make_graph(tmp_path, monkeypatch)
+    monkeypatch.setattr(text2sql_graph, "draft_business_dsl",
+                        lambda question, context, previous, feedback, _: draft_business_dsl(
+                            question, context, previous, feedback, Model()))
+    config = {"configurable": {"thread_id": "source-format"}}
+    try:
+        state = graph.invoke(text2sql_graph.new_text2sql_turn("2025 年每月已付款订单数"), config)
+        assert calls["generated"] == calls["executed"] == []
+        if expected is None:
+            assert state["status"] == "error"
+            assert state["error"] == DSL_DRAFT_ERROR
+        else:
+            review = state["__interrupt__"][0].value
+            assert review["kind"] == "dsl_review"
+            assert review["dsl"]["source"] == expected
+            assert approve_dsl(graph, state, config)["status"] == "success"
+            assert expected in calls["generated"][0]
     finally:
         connection.close()
 
@@ -184,10 +234,10 @@ def test_each_text2sql_call_resets_turn_state_and_uses_supplied_context(tmp_path
     )
     config = {"configurable": {"thread_id": "isolated"}}
     try:
-        first = graph.invoke(text2sql_graph.new_text2sql_turn("How many orders?"), config=config)
+        first = invoke_query(graph, text2sql_graph.new_text2sql_turn("How many orders?"), config=config)
         assert first["retry_count"] == 1
-        second = graph.invoke(
-            text2sql_graph.new_text2sql_turn("What about monthly?", context="第 1 轮完整问题：count orders"),
+        second = invoke_query(
+            graph, text2sql_graph.new_text2sql_turn("What about monthly?", context="第 1 轮完整问题：count orders"),
             config=config,
         )
         assert second["status"] == "success" and second["retry_count"] == 0
@@ -212,8 +262,8 @@ def test_child_does_not_infer_history_from_earlier_query(tmp_path, monkeypatch):
     )
     config = {"configurable": {"thread_id": "independent"}}
     try:
-        graph.invoke(text2sql_graph.new_text2sql_turn("Count orders"), config=config)
-        graph.invoke(text2sql_graph.new_text2sql_turn("Count customers"), config=config)
+        invoke_query(graph, text2sql_graph.new_text2sql_turn("Count orders"), config=config)
+        invoke_query(graph, text2sql_graph.new_text2sql_turn("Count customers"), config=config)
         assert calls["extract"][1] == "Count customers"
     finally:
         connection.close()
@@ -314,7 +364,7 @@ def test_low_confidence_approve_edit_and_reject(tmp_path, monkeypatch):
         state = _resume(graph, {"decision": "edit_sql", "feedback": "Count distinct orders"}, "edit")
         assert state["status"] == "success"
         assert calls["executed"] == ["SELECT 1 AS id", "SELECT 2 AS id"]
-        assert calls["revised"] == [("count orders", "Table: Orders", "SELECT 1 AS id", "Count distinct orders")]
+        assert calls["drafted"][-1] == ("count orders", "Count distinct orders")
         assert "human_edit_count" not in state
         assert state["retry_count"] == 0
     finally:
@@ -380,7 +430,7 @@ def test_sql_feedback_resumes_from_review_after_reopening_checkpoint(tmp_path, m
     try:
         state = _resume(graph, {"decision": "edit_sql", "feedback": "Use a distinct count"}, "resume_edit")
         assert state["status"] == "success"
-        assert calls["revised"][0][-1] == "Use a distinct count"
+        assert calls["drafted"][-1][-1] == "Use a distinct count"
         assert calls["executed"] == ["SELECT 2 AS id"]
     finally:
         connection.close()
@@ -467,6 +517,10 @@ def test_graph_extraction_and_score_validate_model_json():
             """
             self.responses = list(responses)
 
+        def with_structured_output(self, schema, **kwargs):
+            from langchain_core.runnables import RunnableLambda
+            return RunnableLambda(lambda messages: schema.model_validate(self.responses.pop(0)))
+
         def invoke(self, messages):
             """用途：返回下一条序列化 JSON 模型响应。
 
@@ -485,5 +539,5 @@ def test_graph_extraction_and_score_validate_model_json():
 
     llm = FakeLLM([{"score": 0.2, "reasons": ["wrong metric"]}, {"score": 2, "reasons": []}])
     assert score_sql(llm, "count orders", "SELECT 1", "Orders", _success()).score == 0.2
-    with pytest.raises(ValueError, match="0 到 1"):
+    with pytest.raises(ValueError, match="less than or equal|0 到 1"):
         score_sql(llm, "count orders", "SELECT 1", "Orders", _success())

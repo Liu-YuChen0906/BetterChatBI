@@ -19,7 +19,7 @@ from mini.query.sql_quality import QualityScore
 from mini.runtime.query_history import QueryHistory
 from mini.runtime.resources import RuntimeResources
 from tests.test_agent_graph import FakeRoutingLLM
-from tests.test_text2sql_graph import _make_graph, _success
+from tests.test_text2sql_graph import _make_graph, _success, approve_dsl, invoke_query
 
 pytest.importorskip("deepagents", reason="optional analysis dependencies not installed")
 
@@ -135,6 +135,10 @@ def test_two_query_nested_review_resumes_without_reexecution(tmp_path, monkeypat
     try:
         first = graph.invoke(new_agent_turn("复杂分析", 1), config)
         assert "__interrupt__" in first, first.get("analysis_outcome")
+        assert calls["executed"] == []
+        first = approve_dsl(graph, first, config)
+        assert calls["executed"] == ["SELECT 1 AS id"]
+        first = approve_dsl(graph, first, config)
         assert first["__interrupt__"][0].value["kind"] == "sql_review"
         run = graph.get_state(config).values["analysis_run_id"]
         assert calls["executed"] == ["SELECT 1 AS id", "SELECT 2 AS id"]
@@ -172,8 +176,8 @@ def test_analysis_model_budget_is_enforced(tmp_path, monkeypatch):
     graph, connection, service, calls = analysis_parent(tmp_path, monkeypatch, model)
     service.config = service.config.model_copy(update={"max_model_calls": 1})
     try:
-        state = graph.invoke(
-            new_agent_turn("analysis", 1), {"configurable": {"thread_id": "s"}}
+        state = invoke_query(
+            graph, new_agent_turn("analysis", 1), {"configurable": {"thread_id": "s"}}
         )
         assert state["analysis_outcome"]["status"] == "failed"
         assert "budget_exhausted" in str(state["analysis_outcome"])
@@ -186,7 +190,7 @@ def test_restart_then_resume_analysis_query(tmp_path, monkeypatch):
     graph, connection, service, calls = analysis_parent(tmp_path, monkeypatch, model)
     config = {"configurable": {"thread_id": "restart"}}
     first = graph.invoke(new_agent_turn("multi step", 1), config)
-    assert "__interrupt__" in first
+    assert first["__interrupt__"][0].value["kind"] == "dsl_review"
     run = graph.get_state(config).values["analysis_run_id"]
     connection.close()
     reopened, conn, service2, calls2 = analysis_parent(
@@ -194,9 +198,13 @@ def test_restart_then_resume_analysis_query(tmp_path, monkeypatch):
     )
     try:
         result = reopened.invoke(Command(resume={"decision": "approve"}), config)
+        assert calls2["executed"] == ["SELECT 1 AS id"]
+        result = approve_dsl(reopened, result, config)
+        assert result["__interrupt__"][0].value["kind"] == "sql_review"
+        result = reopened.invoke(Command(resume={"decision": "approve"}), config)
         assert result["analysis_outcome"]["run_id"] == run
-        assert calls2["executed"] == []
-        assert calls["executed"] == ["SELECT 1 AS id", "SELECT 2 AS id"]
+        assert calls2["executed"] == ["SELECT 1 AS id", "SELECT 2 AS id"]
+        assert calls["executed"] == []
         assert len(service2.store.list("restart", run, "dataset")) == 2
     finally:
         conn.close()
@@ -214,8 +222,8 @@ def test_budget_exhausted_at_sql_score_is_not_a_human_review(tmp_path, monkeypat
 
     monkeypatch.setattr(text2sql_graph, "score_sql", budget_score)
     try:
-        result = graph.invoke(
-            new_agent_turn("test budget stop", 1),
+        result = invoke_query(
+            graph, new_agent_turn("test budget stop", 1),
             {"configurable": {"thread_id": "budget-score"}},
         )
         assert "__interrupt__" not in result

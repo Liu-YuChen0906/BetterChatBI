@@ -6,6 +6,9 @@ from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from pydantic import ValidationError
 
 from mini.analysis.models import AnalysisTask
+from mini.runtime.context import bounded_messages
+from mini.runtime.structured import invoke_structured
+from uuid import uuid4
 
 REPAIR_PROMPT = """上一条分析委派的参数不符合协议。请根据用户原始问题和错误修正参数，只调用一次 data_analysis。
 metrics 必须是对象数组，每项 name、definition、unit，不能是字符串数组。
@@ -54,17 +57,24 @@ def prepare_task(model, messages, question, *, max_repairs=2):
                     content=feedback, tool_call_id=call["id"], name=call["name"]
                 )
                 for call in candidate.tool_calls
+                if call["id"] not in {m.tool_call_id for m in updates if isinstance(m, ToolMessage)}
             )
         else:
             updates.append(SystemMessage(content=feedback))
         if attempt == max_repairs:
             break
         try:
-            candidate = model.invoke(
-                [SystemMessage(content=REPAIR_PROMPT), *messages[-16:], *updates]
-            )
+            background = '\n'.join(m.content for m in messages if isinstance(m, SystemMessage))
+            request = bounded_messages(REPAIR_PROMPT + '\n校验错误：' + feedback + '\n' + background,
+                [m for m in [*messages, *updates] if not isinstance(m, SystemMessage)])
+            repaired = invoke_structured(model, AnalysisTask, request)
+            task = repaired if isinstance(repaired, AnalysisTask) else AnalysisTask.model_validate(repaired)
+            candidate = AIMessage(content='', tool_calls=[{'name': 'data_analysis',
+                'args': {'task': task.model_dump(mode='json')}, 'id': 'repair-' + uuid4().hex}])
         except Exception as exc:
-            errors = [f"参数修正请求未完成：{type(exc).__name__}"]
+            errors = _errors(exc)
+            if attempt + 1 < max_repairs and isinstance(exc, (ValueError, TypeError)):
+                continue
             break
         if isinstance(candidate, AIMessage):
             updates.append(candidate)

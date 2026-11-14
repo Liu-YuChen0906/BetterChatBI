@@ -30,6 +30,11 @@ def service_for(tmp_path, monkeypatch, responses, **child_options):
     return service, calls
 
 
+def approve_dsl(service, state, request_id):
+    assert state["pending"]["kind"] == "dsl_review"
+    return service.resume(state["id"], request_id, state["pending"]["id"], decision="approve")
+
+
 def test_chat_sessions_and_idempotency(tmp_path, monkeypatch):
     service, _ = service_for(tmp_path, monkeypatch, [AIMessage(content="你好"), AIMessage(content="另一个会话")])
     try:
@@ -61,7 +66,7 @@ def test_query_result_json_and_restart(tmp_path, monkeypatch):
     session_id = service.create_session()["id"]
     try:
         state = service.send_message(session_id, "查订单", "req")
-        result = state["messages"][-1]
+        result = approve_dsl(service, state, "dsl")["messages"][-1]
         assert result["kind"] == "query"
         assert result["payload"]["rows"][0] == [None, "0x00ff"]
         assert len(result["payload"]["rows"]) == 100
@@ -81,7 +86,8 @@ def test_empty_query_result(tmp_path, monkeypatch):
                              scores=[QualityScore(0.9, [])])
     try:
         session_id = service.create_session()["id"]
-        result = service.send_message(session_id, "没有匹配的订单", "empty")["messages"][-1]
+        state = service.send_message(session_id, "没有匹配的订单", "empty")
+        result = approve_dsl(service, state, "dsl")["messages"][-1]
         assert result["kind"] == "query"
         assert result["payload"]["columns"] == ["id"]
         assert result["payload"]["rows"] == []
@@ -98,7 +104,7 @@ def test_review_resume_and_stale_action(tmp_path, monkeypatch):
         assert paused["status"] == "pending"
         pending_id = paused["pending"]["id"]
         with pytest.raises(ServiceError, match="自然语言"):
-            service.resume(session_id, "bad", pending_id, decision="edit_sql")
+            service.resume(session_id, "bad", pending_id, decision="edit_dsl")
         with pytest.raises(ServiceError, match="不匹配"):
             service.resume(session_id, "bad2", "old", decision="approve")
         assert len(service.get_session(session_id)["messages"]) == 2
@@ -108,9 +114,11 @@ def test_review_resume_and_stale_action(tmp_path, monkeypatch):
     try:
         assert reopened.get_session(session_id)["pending"]["id"] == pending_id
         completed = reopened.resume(session_id, "approve", pending_id, decision="approve")
+        assert completed["pending"]["kind"] == "sql_review"
+        completed = reopened.resume(session_id, "approve-sql", completed["pending"]["id"], decision="approve")
         assert completed["status"] == "idle"
         assert completed["messages"][-1]["payload"]["human_decision"] == "approve"
-        assert len(reopened.resume(session_id, "approve", pending_id, decision="approve")["messages"]) == 4
+        assert len(reopened.resume(session_id, "approve", pending_id, decision="approve")["messages"]) == 6
         with pytest.raises(ServiceError, match="失效"):
             reopened.resume(session_id, "new", pending_id, decision="approve")
     finally:
@@ -133,6 +141,7 @@ def test_clarification_and_closed_session(tmp_path, monkeypatch):
         with pytest.raises(ServiceError, match="不能为空"):
             service.resume(session_id, "empty", state["pending"]["id"], answer=" ")
         state = service.resume(session_id, "b", state["pending"]["id"], answer="九月")
+        state = approve_dsl(service, state, "dsl")
         assert state["pending"]["kind"] == "sql_review"
         state = service.resume(session_id, "c", state["pending"]["id"], decision="exit")
         assert state["status"] == "closed"
@@ -157,9 +166,13 @@ def test_review_revision_actions(tmp_path, monkeypatch, decision):
     )
     try:
         session_id = service.create_session()["id"]
-        pending = service.send_message(session_id, "查订单", "a")["pending"]
+        draft = service.send_message(session_id, "查订单", "a")
+        pending = approve_dsl(service, draft, "dsl")["pending"]
         state = service.resume(session_id, "b", pending["id"], decision=decision,
                                feedback="请调整查询范围" if decision != "reject" else None)
+        if decision != "reject":
+            assert calls["executed"] == ["SELECT 1 AS id"]
+            state = approve_dsl(service, state, "revised-dsl")
         assert state["status"] == "idle"
         assert state["messages"][-1]["kind"] == "query"
         assert state["messages"][-1]["payload"]["sql"] == "SELECT 2 AS id"
@@ -167,7 +180,7 @@ def test_review_revision_actions(tmp_path, monkeypatch, decision):
         if decision == "edit_schema":
             assert len(calls["link"]) == 2
         if decision == "edit_sql":
-            assert calls["revised"][0][-1] == "请调整查询范围"
+            assert calls["drafted"][-1][-1] == "请调整查询范围"
     finally:
         service.close()
 
@@ -275,3 +288,37 @@ def test_http_contract(tmp_path, monkeypatch):
         assert client.get("/api/sessions/missing").status_code == 404
         assert client.post(f"/api/sessions/{session['id']}/messages",
                            json={"content": " ", "request_id": "b"}).status_code == 422
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_dsl_revision_requires_fresh_approval(tmp_path, monkeypatch, decision):
+    service, calls = service_for(
+        tmp_path, monkeypatch, [_tool_call(1)],
+        extracts=[(QuestionInfo("订单数", [], [], []), None),
+                  (QuestionInfo("已付款订单数", [], [], []), None)],
+    )
+    try:
+        session = service.create_session()["id"]
+        first = service.send_message(session, "查订单", "draft")["pending"]
+        assert first["kind"] == "dsl_review"
+        assert first["dsl"]["metrics"] == ["订单数"]
+        assert calls["generated"] == calls["executed"] == []
+        second = service.resume(session, "edit", first["id"], decision="edit_dsl", feedback="只算已付款")["pending"]
+        assert second["kind"] == "dsl_review"
+        assert second["dsl"]["metrics"] == ["只算已付款"]
+        assert "只算已付款" in calls["extract"][1]
+        with pytest.raises(ServiceError, match="失效"):
+            service.resume(session, "stale", first["id"], decision="approve")
+        assert calls["generated"] == calls["executed"] == []
+        completed = service.resume(session, "decision", second["id"], decision=decision)
+        assert completed["status"] == "idle"
+        if decision == "reject":
+            assert completed["messages"][-1]["payload"]["status"] == "rejected"
+            assert calls["generated"] == calls["executed"] == []
+        else:
+            assert completed["messages"][-1]["kind"] == "query"
+            assert len(calls["generated"]) == 1
+            assert "只算已付款" in calls["generated"][0]
+            assert calls["executed"] == ["SELECT 1 AS id"]
+    finally:
+        service.close()

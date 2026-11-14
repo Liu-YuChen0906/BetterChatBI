@@ -12,7 +12,7 @@ from langgraph.types import Command
 from mini.runtime.query_history import QueryHistory
 from mini.query.schema_linking import QuestionInfo
 from mini.query.sql_quality import QualityScore
-from tests.test_text2sql_graph import _error, _make_graph, _success
+from tests.test_text2sql_graph import _error, _make_graph, _success, invoke_query
 
 
 def _tool_call(turn_id, history_ids=None):
@@ -31,6 +31,14 @@ class FakeRoutingLLM:
         assert tools[0].name == "run_text2sql"
         assert set(tools[0].tool_call_schema.model_json_schema()["properties"]) == {"history_turn_ids"}
         return self
+
+    def with_structured_output(self, schema, **kwargs):
+        from langchain_core.runnables import RunnableLambda
+        def run(messages):
+            self.prompts.append(messages)
+            response = self.responses.pop(0)
+            return schema.model_validate(response.tool_calls[0]['args']['task'])
+        return RunnableLambda(run)
 
     def invoke(self, messages):
         self.prompts.append(messages)
@@ -83,10 +91,10 @@ def test_direct_chat_and_query_have_distinct_outputs(tmp_path, monkeypatch):
     graph, connection, history, calls = _parent(tmp_path, monkeypatch, routing)
     config = {"configurable": {"thread_id": "session"}}
     try:
-        chat = graph.invoke(new_agent_turn("你好", 1), config=config)
+        chat = invoke_query(graph, new_agent_turn("你好", 1), config=config)
         assert chat["reply"] == "你好" and chat["query_outcome"] is None
         assert history.list("session") == []
-        queried = graph.invoke(new_agent_turn("Count orders", 2), config=config)
+        queried = invoke_query(graph, new_agent_turn("Count orders", 2), config=config)
         assert queried["query_outcome"]["status"] == "success"
         assert queried["query_outcome"]["record_turn_id"] == 2
         assert "rows" not in repr(queried["query_outcome"])
@@ -109,10 +117,10 @@ def test_query_resources_load_only_for_data_question(tmp_path):
     graph = build_agent_graph(routing, SqliteSaver(connection), QueryHistory(path), unavailable_resources)
     config = {"configurable": {"thread_id": "lazy"}}
     try:
-        assert graph.invoke(new_agent_turn("你好", 1), config=config)["reply"] == "你好"
+        assert invoke_query(graph, new_agent_turn("你好", 1), config=config)["reply"] == "你好"
         assert calls == []
         with pytest.raises(RuntimeError, match="Chroma 索引版本不兼容"):
-            graph.invoke(new_agent_turn("查订单", 2), config=config)
+            invoke_query(graph, new_agent_turn("查订单", 2), config=config)
         assert calls == ["load"]
     finally:
         connection.close()
@@ -131,7 +139,7 @@ def test_sixth_turn_can_load_first_sql_and_returned_rows(tmp_path, monkeypatch):
     config = {"configurable": {"thread_id": "six"}}
     try:
         for number in range(1, 7):
-            state = graph.invoke(new_agent_turn(f"Question {number}", number), config=config)
+            state = invoke_query(graph, new_agent_turn(f"Question {number}", number), config=config)
             assert state["query_outcome"]["status"] == "success"
         assert len(history.list("six")) == 6
         assert history.get("six", 1)["sql"] == "SELECT 1"
@@ -145,12 +153,15 @@ def test_sixth_turn_can_load_first_sql_and_returned_rows(tmp_path, monkeypatch):
 
 def test_review_interrupt_resumes_through_parent(tmp_path, monkeypatch):
     routing = FakeRoutingLLM([_tool_call(1)])
-    graph, connection, history, _ = _parent(
+    graph, connection, history, calls = _parent(
         tmp_path, monkeypatch, routing, scores=[QualityScore(0.2, ["uncertain"])],
     )
     config = {"configurable": {"thread_id": "review"}}
     try:
-        first = graph.invoke(new_agent_turn("Count orders", 1), config=config)
+        draft = graph.invoke(new_agent_turn("Count orders", 1), config=config)
+        assert draft["__interrupt__"][0].value["kind"] == "dsl_review"
+        assert calls["generated"] == calls["executed"] == []
+        first = graph.invoke(Command(resume={"decision": "approve"}), config=config)
         assert first["__interrupt__"][0].value["kind"] == "sql_review"
         assert graph.get_state(config).tasks[0].interrupts
         assert history.list("review") == []
@@ -168,7 +179,7 @@ def test_reopen_checkpoint_and_resume_nested_review(tmp_path, monkeypatch):
         tmp_path, monkeypatch, routing, scores=[QualityScore(0.2, ["uncertain"])],
     )
     config = {"configurable": {"thread_id": "reopened"}}
-    first = graph.invoke(new_agent_turn("Count orders", 1), config=config)
+    first = invoke_query(graph, new_agent_turn("Count orders", 1), config=config)
     assert first["__interrupt__"][0].value["kind"] == "sql_review"
     connection.close()
 
@@ -191,7 +202,7 @@ def test_reopen_checkpoint_between_turns_uses_saved_history(tmp_path, monkeypatc
         tmp_path, monkeypatch, FakeRoutingLLM([_tool_call(1)]),
     )
     config = {"configurable": {"thread_id": "between"}}
-    first = first_graph.invoke(new_agent_turn("Count orders", 1), config=config)
+    first = invoke_query(first_graph, new_agent_turn("Count orders", 1), config=config)
     assert first["query_outcome"]["record_turn_id"] == 1
     first_connection.close()
 
@@ -202,7 +213,7 @@ def test_reopen_checkpoint_between_turns_uses_saved_history(tmp_path, monkeypatc
     )
     try:
         assert reopened.get_state(config).values["turn_id"] == 1
-        second = reopened.invoke(new_agent_turn("按月呢？", 2), config=config)
+        second = invoke_query(reopened, new_agent_turn("按月呢？", 2), config=config)
         assert second["query_outcome"]["record_turn_id"] == 2
         assert history.get("between", 1)["rows"] == [[1]]
         assert history.get("between", 2)["sql"] == "SELECT 2"
@@ -223,10 +234,10 @@ def test_failed_turn_not_archived_and_next_turn_resets_query_outcome(tmp_path, m
     )
     config = {"configurable": {"thread_id": "failed"}}
     try:
-        first = graph.invoke(new_agent_turn("first", 1), config=config)
+        first = invoke_query(graph, new_agent_turn("first", 1), config=config)
         assert first["query_outcome"]["status"] == "error"
         assert history.list("failed") == []
-        second = graph.invoke(new_agent_turn("second", 2), config=config)
+        second = invoke_query(graph, new_agent_turn("second", 2), config=config)
         assert second["query_outcome"]["status"] == "success"
         assert second["query_outcome"]["retry_count"] == 0
         assert [record["turn_id"] for record in history.list("failed")] == [2]
@@ -242,12 +253,12 @@ def test_review_exit_closes_parent_session(tmp_path, monkeypatch):
     )
     config = {"configurable": {"thread_id": "exit"}}
     try:
-        graph.invoke(new_agent_turn("Count orders", 1), config=config)
+        invoke_query(graph, new_agent_turn("Count orders", 1), config=config)
         state = graph.invoke(Command(resume={"decision": "exit"}), config=config)
         assert state["session_closed"] is True
         assert state["query_outcome"]["status"] == "cancelled"
         assert history.list("exit") == []
-        assert graph.invoke(new_agent_turn("another", 2), config=config)["session_closed"] is True
+        assert invoke_query(graph, new_agent_turn("another", 2), config=config)["session_closed"] is True
         assert len(routing.prompts) == 1
     finally:
         connection.close()

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AnalysisReport from './components/AnalysisReport.vue'
+import MemoryPanel from './components/MemoryPanel.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 type Status = 'idle' | 'running' | 'pending' | 'interrupted' | 'closed'
@@ -7,7 +8,7 @@ type Message = {
   id: number
   turn_id: number
   role: 'user' | 'assistant'
-  kind: 'analysis' | 'text' | 'query' | 'error' | 'clarification' | 'sql_review' | 'clarification_answer' | 'review_action'
+  kind: 'analysis' | 'text' | 'query' | 'error' | 'clarification' | 'dsl_review' | 'sql_review' | 'clarification_answer' | 'review_action'
   payload: Record<string, any>
   created_at: string
 }
@@ -19,6 +20,7 @@ type Session = SessionSummary & {
   messages: Message[]
 }
 
+const memoryOpen = ref(false)
 const sessions = ref<SessionSummary[]>([])
 const current = ref<Session | null>(null)
 const draft = ref('')
@@ -42,7 +44,7 @@ const statusLabel: Record<Status, string> = {
   idle: '就绪', running: '执行中', pending: '等待回复', interrupted: '执行中断', closed: '已结束',
 }
 const decisionLabels: Record<string, string> = {
-  approve: '通过', edit_sql: '重写 SQL', edit_schema: '重新选表', reject: '拒绝', exit: '结束会话',
+  approve: '通过', edit_dsl: '修改查询口径', edit_sql: '重写 SQL', edit_schema: '重新选表', reject: '拒绝', exit: '结束会话',
 }
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
@@ -125,10 +127,10 @@ function onComposerKeydown(event: KeyboardEvent) {
   }
 }
 
-async function submitPending() {
+async function submitPending(review?: { decision: string; interactionId: string }) {
   const id = currentId.value
   const pending = current.value?.pending
-  if (!id || !pending || busy.value) return
+  if (!id || !pending || busy.value || (review && pending.id !== review.interactionId)) return
   const payload: Record<string, string> = {
     interaction_id: pending.id, request_id: newRequestId(),
   }
@@ -136,8 +138,8 @@ async function submitPending() {
     if (!answer.value.trim()) return
     payload.answer = answer.value.trim()
   } else {
-    payload.decision = decision.value
-    if (['edit_sql', 'edit_schema'].includes(decision.value)) {
+    payload.decision = review?.decision ?? decision.value
+    if (['edit_dsl', 'edit_sql', 'edit_schema'].includes(payload.decision)) {
       if (!feedback.value.trim()) return
       payload.feedback = feedback.value.trim()
     }
@@ -151,7 +153,12 @@ async function submitPending() {
     })
     await refreshCurrent()
     const result = await request
-    if (currentId.value === id) current.value = result
+    if (currentId.value === id) {
+      current.value = result
+      answer.value = ''
+      feedback.value = ''
+      decision.value = 'approve'
+    }
     await refreshList()
     await scrollBottom()
   } catch (caught) {
@@ -215,10 +222,12 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
 </script>
 
 <template>
+  <MemoryPanel v-if="memoryOpen && currentId" :session-id="currentId" @close="memoryOpen = false" />
   <div class="app-shell">
     <aside class="sidebar" :class="{ open: sidebarOpen }">
       <div class="brand"><span class="brand-mark">◈</span><div><strong>Mini OpenChatBI</strong><small>数据对话工作台</small></div></div>
       <button class="new-button" @click="createSession"><span>＋</span> 新建会话</button>
+      <button class="new-button" :disabled="!currentId" @click="memoryOpen = true">管理记忆</button>
       <div class="sidebar-heading">最近会话 <span>{{ sessions.length }}</span></div>
       <div class="session-list">
         <button v-for="session in sessions" :key="session.id" class="session-item" :class="{ selected: currentId === session.id }" @click="showSession(session.id)">
@@ -261,15 +270,80 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
             <div v-else-if="item.kind === 'error'" class="result-card failure"><strong>查询未完成</strong><p>{{ item.payload.message }}</p><pre v-if="item.payload.sql" class="sql-block">{{ item.payload.sql }}</pre></div>
             <div v-else-if="item.kind === 'clarification'" class="result-card interaction">
               <strong>需要补充信息</strong><p>{{ item.payload.question }}</p>
-              <template v-if="isActiveInteraction(item)"><textarea v-model="answer" rows="2" placeholder="请输入补充回答"></textarea><button class="primary-button" :disabled="busy || !answer.trim()" @click="submitPending">提交回答</button></template>
+              <template v-if="isActiveInteraction(item)"><textarea v-model="answer" rows="2" placeholder="请输入补充回答"></textarea><button class="primary-button" :disabled="busy || !answer.trim()" @click="submitPending()">提交回答</button></template>
               <small v-else>已处理</small>
             </div>
+            <section v-else-if="item.kind === 'dsl_review'" class="query-review" aria-label="查询确认">
+              <header class="query-review-header">
+                <span class="query-review-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="5" y="3.5" width="14" height="17" rx="2" />
+                    <path d="m8.5 12 2.3 2.3 4.7-4.8" />
+                  </svg>
+                </span>
+                <div>
+                  <h3>这次要查的是这些吗？</h3>
+                  <p>看看查哪些数据、怎么算。你确认后，我再开始查。</p>
+                </div>
+                <span v-if="isActiveInteraction(item)" class="query-review-badge">待你确认</span>
+              </header>
+
+              <div class="query-review-body">
+                <div class="query-review-metrics">
+                  <h4>你会看到</h4>
+                  <ul><li v-for="(metric, index) in item.payload.dsl.metrics" :key="index">{{ metric }}</li></ul>
+                </div>
+                <dl class="query-review-details">
+                  <div>
+                    <dt>哪些数据算进去</dt>
+                    <dd v-if="item.payload.dsl.filters.length">
+                      <ul><li v-for="(filter, index) in item.payload.dsl.filters" :key="index">{{ filter }}</li></ul>
+                    </dd>
+                    <dd v-else>在下面的数据范围内，不另外筛选。</dd>
+                  </div>
+                  <div>
+                    <dt>数据来自哪里</dt>
+                    <dd>{{ item.payload.dsl.source }}</dd>
+                  </div>
+                  <div v-if="item.payload.dsl.grouping.length">
+                    <dt>按什么分别看</dt>
+                    <dd>{{ item.payload.dsl.grouping.join('、') }}</dd>
+                  </div>
+                  <div v-if="item.payload.dsl.ordering.length">
+                    <dt>结果怎么排</dt>
+                    <dd>{{ item.payload.dsl.ordering.join('；') }}</dd>
+                  </div>
+                  <div v-if="item.payload.dsl.limit !== null">
+                    <dt>最多看多少条</dt>
+                    <dd>{{ item.payload.dsl.limit }} 条</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <footer v-if="isActiveInteraction(item)" class="query-review-footer">
+                <details class="query-review-edit" :key="item.id">
+                  <summary>需要修改</summary>
+                  <label :for="`query-feedback-${item.id}`">告诉我哪里要改，我会重新列给你确认。</label>
+                  <textarea :id="`query-feedback-${item.id}`" v-model="feedback" rows="2"
+                            placeholder="例如：只算已付款的订单"></textarea>
+                  <button type="button" class="query-review-secondary" :disabled="busy || !feedback.trim()"
+                          @click="submitPending({ decision: 'edit_dsl', interactionId: item.payload.interaction_id })">更新查询内容</button>
+                </details>
+                <div class="query-review-actions">
+                  <button type="button" class="query-review-cancel" :disabled="busy"
+                          @click="submitPending({ decision: 'reject', interactionId: item.payload.interaction_id })">取消查询</button>
+                  <button type="button" class="primary-button" :disabled="busy"
+                          @click="submitPending({ decision: 'approve', interactionId: item.payload.interaction_id })">确认并查询 <span aria-hidden="true">→</span></button>
+                </div>
+              </footer>
+              <footer v-else class="query-review-footer query-review-archived">已处理</footer>
+            </section>
             <div v-else-if="item.kind === 'sql_review'" class="result-card interaction">
               <strong>SQL 需要人工审核</strong><p>{{ item.payload.question }}</p>
               <div class="sql-heading"><span>待审核 SQL</span><button @click="copySql(item.payload.sql)">复制 SQL</button></div><pre class="sql-block">{{ item.payload.sql }}</pre>
               <div class="review-meta">模型评分：{{ typeof item.payload.confidence === 'number' ? item.payload.confidence.toFixed(2) : '不可用' }}<span v-if="item.payload.reasons?.length"> · {{ item.payload.reasons.join('；') }}</span></div>
               <div class="table-wrap" v-if="item.payload.result_preview?.length"><table><thead><tr><th v-for="(column, index) in item.payload.columns" :key="index">{{ column }}</th></tr></thead><tbody><tr v-for="(row, index) in item.payload.result_preview" :key="index"><td v-for="(value, cellIndex) in row" :key="cellIndex">{{ cellText(value) }}</td></tr></tbody></table></div><p v-else class="empty-result">预览结果为空。</p>
-              <template v-if="isActiveInteraction(item)"><label class="field-label">审核决定</label><select v-model="decision"><option v-for="option in item.payload.options" :key="option" :value="option">{{ decisionLabels[option] }}</option></select><textarea v-if="decision === 'edit_sql' || decision === 'edit_schema'" v-model="feedback" rows="2" placeholder="请用自然语言说明需要修改的内容"></textarea><button class="primary-button" :disabled="busy || (['edit_sql', 'edit_schema'].includes(decision) && !feedback.trim())" @click="submitPending">提交审核</button></template>
+              <template v-if="isActiveInteraction(item)"><label class="field-label">审核决定</label><select v-model="decision"><option v-for="option in item.payload.options" :key="option" :value="option">{{ decisionLabels[option] }}</option></select><textarea v-if="decision === 'edit_sql' || decision === 'edit_schema'" v-model="feedback" rows="2" placeholder="请用自然语言说明需要修改的内容"></textarea><button class="primary-button" :disabled="busy || (['edit_sql', 'edit_schema'].includes(decision) && !feedback.trim())" @click="submitPending()">提交审核</button></template>
               <small v-else>已处理</small>
             </div>
             <div v-else-if="item.kind === 'clarification_answer'" class="text-message">补充回答：{{ item.payload.answer }}</div>
