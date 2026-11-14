@@ -37,7 +37,7 @@
 
 开始开发前重新读取相关文件和 Git diff；本文记录的是编写时状态。保留他人未提交的改动。
 
-### 2.2 上游借鉴与明确改造
+### 2.2 参考设计与本项目实现
 
 参考仓库：[zhongyu09/openchatbi](https://github.com/zhongyu09/openchatbi)。本次查看时 `main` 为 `412a3e10d58263ef3bd4aca25b815447443fe79f`。
 

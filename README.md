@@ -388,6 +388,7 @@ BetterChatBI/
 
 **BetterChatBI · Ask → Confirm → Query → Trace**
 
-上游许可文本保留于 [UPSTREAM_LICENSE](UPSTREAM_LICENSE)。
+作者：**刘昱辰（Liu Yuchen）** · 项目原创代码采用 [MIT License](LICENSE)。<br />
+第三方样例材料的来源与许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。
 
 </div>

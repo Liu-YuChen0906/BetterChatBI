@@ -1,6 +1,6 @@
-# Mini OpenChatBI Agent
+# BetterChatBI 运行指南
 
-这是一个独立的命令行项目。持续运行的主 Agent 保存会话消息，判断用户是在普通交流，还是需要调用 Text2SQL 查询子图。子图使用 LangGraph 编排问题澄清、Schema Linking、SQL 生成、执行错误修复与低置信度人工审核。业务数据库通过统一适配层接入，当前提供 SQLite 和 PostgreSQL 实现。它有自己的 Git 仓库，不依赖外层 `openchatbi` 项目的 Python 包或运行配置。
+BetterChatBI 由刘昱辰（Liu Yuchen）开发与维护，提供命令行与网页入口。持续运行的主 Agent 保存会话消息，判断用户是在普通交流，还是需要调用 Text2SQL 查询子图。子图使用 LangGraph 编排问题澄清、Schema Linking、业务清单确认、SQL 生成、执行错误修复与低置信度人工审核。业务数据库通过统一适配层接入，当前提供 SQLite 和 PostgreSQL 实现。项目使用自己的 Python 包和运行配置；第三方样例材料的来源另见 [归属说明](../THIRD_PARTY_NOTICES.md)。
 
 ## 目前项目的整体流程
 
@@ -95,7 +95,7 @@ QuestionInfo(
 | 阶段 | 提交 | 添加或修改的内容 |
 | --- | --- | --- |
 | 初始 Mini 版，2026-09-24 | `b13a848` | 建立独立项目；加入示例 SQLite、配置样例和依赖；直接读取数据库的建表语句交给模型生成 SQL；增加只读执行、100 行上限、2 秒超时、终端表格和可选中文说明。 |
-| 许可补充，2026-09-24 | `ab0f99b` | 加入 `UPSTREAM_LICENSE`，保留来源项目的许可文本。 |
+| 许可补充，2026-09-24 | `ab0f99b` | 加入 `UPSTREAM_LICENSE`，保留参考项目的许可文本；当前已核对的第三方材料范围见 [归属说明](../THIRD_PARTY_NOTICES.md)。 |
 | Catalog 与 RAG 重构，2026-09-25 | `7f3b8b3` | 加入文件式 Catalog、表和字段说明、选表与 SQL 示例、三个 Chroma 集合及 Schema Linking；按“资源准备 → 选表 → SQL 上下文 → 生成 → 执行 → 展示”拆分模块；复用模型对象，增加离线回归测试及 Chroma 版本兼容性提示。 |
 | 当前整理版 | 本次提交 | 将字段检索中的双重列表推导式拆成普通循环；停用容易误导的自然语言结果说明，并同步入口和测试；新增本 README，写明实际流程、待完善事项与从零部署步骤。 |
 
@@ -183,7 +183,7 @@ python -m pytest -q -o addopts='' tests/test_refactor.py tests/test_text2sql_gra
 
 ## 许可
 
-来源项目的许可文本见 [`UPSTREAM_LICENSE`](../UPSTREAM_LICENSE)。
+项目原创代码版权归刘昱辰（Liu Yuchen）所有，采用 [MIT License](../LICENSE)。随仓库分发的第三方样例材料及其来源见 [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md)，相应来源许可保留于 [UPSTREAM_LICENSE](../UPSTREAM_LICENSE)。
 
 ## 本地网页入口
 

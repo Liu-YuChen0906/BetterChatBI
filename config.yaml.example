@@ -7,7 +7,7 @@ default_llm:
     temperature: 0
     max_tokens: 4096
 
-# 与原项目一致：Catalog 使用文件存储，Chroma 保存三组检索索引。
+# Catalog 使用文件存储，Chroma 保存三组检索索引。
 catalog_store:
   store_type: file_system
   data_path: catalog_data
