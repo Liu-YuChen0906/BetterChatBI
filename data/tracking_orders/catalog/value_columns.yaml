@@ -1,0 +1,8 @@
+Customers:
+  - state
+Orders:
+  - order_status
+Order_Items:
+  - order_item_status
+Products:
+  - product_name

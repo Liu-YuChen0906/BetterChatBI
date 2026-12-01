@@ -3,7 +3,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableLambda
-from mini.runtime.context import bounded_messages, complete_messages, prepare_context, ContextPolicy
+from betterchatbi.runtime.context import bounded_messages, complete_messages, prepare_context, ContextPolicy
 
 
 def test_tool_pairs_and_budget():

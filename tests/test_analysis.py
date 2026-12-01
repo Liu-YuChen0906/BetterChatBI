@@ -6,17 +6,17 @@ from unittest.mock import patch
 
 import pytest
 
-from mini.analysis.execution.docker import DockerExecutor
-from mini.analysis.models import (
+from betterchatbi.analysis.execution.docker import DockerExecutor
+from betterchatbi.analysis.models import (
     AnalysisConfig,
     AnalysisTask,
     ClaimInput,
     ExecutionEvidence,
 )
-from mini.analysis.store import EvidenceStore
-from mini.analysis.tools.runtime import AnalysisRuntime
-from mini.analysis.tools.statistics import calculate
-from mini.analysis.validation import read_report, submit_report
+from betterchatbi.analysis.store import EvidenceStore
+from betterchatbi.analysis.tools.runtime import AnalysisRuntime
+from betterchatbi.analysis.tools.statistics import calculate
+from betterchatbi.analysis.validation import read_report, submit_report
 
 FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures/analysis/periods.json").read_text()
@@ -340,7 +340,7 @@ def test_timezone_cross_day():
 
 def test_docker_unavailable_never_executes_host_source():
     with (
-        patch("mini.analysis.execution.docker.shutil.which", return_value=None),
+        patch("betterchatbi.analysis.execution.docker.shutil.which", return_value=None),
         patch("subprocess.Popen") as popen,
     ):
         out = DockerExecutor(AnalysisConfig()).run('raise RuntimeError("never")', {})
@@ -476,9 +476,9 @@ def test_descriptive_units_come_from_snapshot(runtime):
 
 
 def test_sql_completed_before_envelope_crash_is_reused(runtime, monkeypatch):
-    from mini.agents import text2sql_graph
-    from mini.query.database import ExecutionOutcome
-    from mini.runtime.resources import RuntimeResources
+    from betterchatbi.agents import text2sql_graph
+    from betterchatbi.query.database import ExecutionOutcome
+    from betterchatbi.runtime.resources import RuntimeResources
 
     calls = []
 
@@ -577,7 +577,7 @@ def test_unused_prior_sql_attempt_does_not_contaminate_current_coverage(runtime)
 
 
 def test_percentage_difference_requires_percentage_points(runtime):
-    from mini.analysis.tools.statistics import calculate
+    from betterchatbi.analysis.tools.statistics import calculate
 
     snapshots = [
         dict(columns=["rate"], rows=[[30]]),

@@ -10,79 +10,11 @@
 <code>LangGraph</code> · <code>LangChain</code> · <code>FastAPI</code> · <code>Vue 3</code> · <code>Chroma</code><br />
 <code>SQLite / PostgreSQL</code> · <code>LangMem</code> · <code>DeepAgents · 可选</code>
 
-[功能亮点](#features) · [查询流程](#workflow) · [快速开始](#quickstart) · [可选分析](#analysis) · [验证与边界](#validation) · [源码导航](#source)
+[查询流程](#workflow) · [快速开始](#quickstart) · [可选分析](#analysis) · [验证与边界](#validation) · [源码导航](#source)
 
 </div>
 
 ---
-
-
-
-<a id="features"></a>
-
-## ✨ 把一次查数，做成看得见的过程
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### 💬 连续提问
-
-主 Agent 区分普通交流、数据查询和可选的复杂分析。成功查询保存问题、SQL、实际返回结果与截断标记，后续追问可以按轮次引用。
-
-</td>
-<td width="50%" valign="top">
-
-### 📋 先确认，再查询
-
-将需求整理成业务 DSL 清单：数据来源、指标、筛选、分组、排序和条数限制。用户确认清单后才生成 SQL；有歧义时先澄清。
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### 🔎 带目录的 Text2SQL
-
-结合字段向量检索、目录文本匹配、真实表字段校验和相似示例选择结构。只读执行，支持有限次错误修复与低评分人工审核。
-
-</td>
-<td valign="top">
-
-### 🧠 可管理的个人记忆
-
-接入 LangMem 与 SQLite 持久存储，保存用户明确要求记住的偏好和约定。网页支持查看、修改、删除和清空；上下文支持历史摘要与长度控制。
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### ⏸️ 暂停后继续
-
-澄清、业务清单确认和 SQL 审核使用检查点恢复。Web 请求有去重处理，中断执行支持显式重试；无需把整轮查询重新当作新问题提交。
-
-</td>
-<td valign="top">
-
-### 🧾 分析有出处 · 可选
-
-DeepAgents 分析分支提供固定统计、Docker Python 和报告校验。可回查父 SQL、数据快照、源码、日志与 PNG，并保留 partial / failed 状态。
-
-</td>
-</tr>
-</table>
-
-### 从这几个问题开始
-
-```text
-一共有多少条订单？
-列出每位客户的姓名和订单数量。
-在刚才的结果里，只看订单数量最多的前 10 位客户。
-记住：以后展示订单统计时，优先使用中文列名。
-```
-
-这些是交互示例。实际查询以数据库结构、用户确认的清单和返回结果为准。
 
 <a id="workflow"></a>
 
@@ -114,10 +46,7 @@ flowchart TD
     class Result,Evidence output;
 ```
 
-- **工具选择与执行分开。** 模型返回工具名称和参数；代码校验请求、注入原问题与会话配置，再执行工具。提示词根据实际启用的工具追加说明。
-- **业务清单是执行前的确认点。** DSL 确认发生在 SQL 生成前；低评分 SQL 审核发生在成功执行后。上图展示主要路径，完整修改与拒绝分支见 [Text2SQL 子图](mini/agents/text2sql_graph.py)。
-- **查询结果直接交给页面。** 当前简单查询完成后，主图结束，Web / CLI 从成功记录展示 SQL 与结果表；没有再让主模型改写查询事实。
-- **检查点、查询记录、偏好记忆分开管理。** 检查点保存执行位置，查询历史保存已返回的数据，记忆保存用户约定。记忆内容作为背景，不作为业务证据。
+例如，先问「列出每位客户的姓名和订单数量」，确认业务清单后查看 SQL 与结果，再追问「只看订单数量最多的前 10 位客户」。
 
 默认简单查询最多返回 **100 行**，SQL 执行时间默认 **2 秒**；结果行数上限不限制聚合查询的扫描量。成功后的模型评分低于 **0.7** 或评分不可用时进入人工审核，分数不代表准确率。
 
@@ -144,15 +73,16 @@ test -f config.yaml || cp config.yaml.example config.yaml
 | --- | --- |
 | `default_llm.params` | DeepSeek 聊天模型的密钥、模型名和参数 |
 | `embedding_model.params` | 兼容 `OpenAIEmbeddings` 接口的嵌入服务密钥、地址和模型 |
-| `catalog_store.data_path` | 文件式业务目录，默认 `catalog_data/` |
-| `vector_db_path` | 本地 Chroma 索引目录，默认 `chroma_db/` |
-| `database` | 当前使用的业务数据库，默认样例订单 SQLite |
+| `catalog_store.data_path` | 订单库 Catalog，配置模板使用 `data/tracking_orders/catalog/` |
+| `vector_db_path` | 订单库 Chroma 索引目录，默认 `var/chroma/tracking_orders/` |
+| `database` | 订单库的连接，默认样例订单 SQLite |
+| `value_retrieval.elasticsearch_url` | 可选的 Elasticsearch 地址，默认使用本地取值索引 |
 
 查询和建索引都会使用配置的模型服务。`config.yaml`、运行时索引和检查点不提交到 Git。
 
 ### 2 · 首次建立检索索引
 
-仓库附带样例数据库和 Catalog；首次使用需要建立三组 Chroma 索引。下方命令会调用嵌入服务；修改 Catalog 或嵌入模型后，也需要核对并重建相应索引。
+仓库附带订单和学校 SQLite 数据库及各自的 Catalog。首次使用订单库前，执行下方命令建立三组 Chroma 索引。学校库在首次查询时用同一个嵌入服务建立独立字段索引，目录为 `var/chroma/california_schools/`，两类示例索引为空。修改嵌入模型后，需使用新的索引目录或重新构建对应索引。
 
 <details>
 <summary><strong>展开建索引命令</strong></summary>
@@ -164,8 +94,8 @@ from pathlib import Path
 import yaml
 from langchain_openai import OpenAIEmbeddings
 
-from mini.query.catalog import FileCatalog
-from mini.runtime.resources import initialize_chroma
+from betterchatbi.query.catalog import FileCatalog
+from betterchatbi.runtime.resources import DEFAULT_VECTOR_DB_PATH, initialize_chroma
 
 root = Path.cwd()
 config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
@@ -176,19 +106,19 @@ def local_path(value):
 
 catalog = FileCatalog(local_path(config["catalog_store"]["data_path"]))
 embedding = OpenAIEmbeddings(**config["embedding_model"]["params"])
-index_path = local_path(config.get("vector_db_path", "chroma_db"))
+index_path = local_path(config.get("vector_db_path", DEFAULT_VECTOR_DB_PATH))
 initialize_chroma(catalog, embedding, index_path, build_missing=True)
 print(f"索引已准备好：{index_path}")
 PY
 ```
 
-已有索引与 Chroma 迁移版本不兼容时，先保留旧目录，再使用新目录重建，并更新配置中的 `vector_db_path`。详见 [运行指南](docs/guide.md)。
+已有索引与 Chroma 迁移版本不兼容时，先保留旧目录，再使用新目录重建，并更新配置中的 `vector_db_path`。
 
 </details>
 
 ### 3 · 启动网页
 
-终端 A，在已激活 Python 环境的项目根目录运行后端：
+终端 A，在已激活 Python 环境的项目根目录启动单 worker 后端。同一时刻仅运行一个 Agent 任务。
 
 ```bash
 python -m uvicorn web_api:app --host 127.0.0.1 --port 8000
@@ -202,7 +132,7 @@ npm ci
 npm run dev
 ```
 
-打开 Vite 输出的本地地址（默认 `http://127.0.0.1:5173`），新建会话并提问。开发前端会将 `/api` 代理到端口 8000；后端存活检查为 `http://127.0.0.1:8000/api/health`。
+打开 Vite 输出的本地地址（默认 `http://127.0.0.1:5173`），新建会话时选择订单库或学校库。同一会话的提问、追问和审核始终使用所选库。开发前端将 `/api` 代理到端口 8000，后端存活检查为 `http://127.0.0.1:8000/api/health`。 [选库与字段取值召回](docs/多库选择与真实取值召回.md)
 
 <details>
 <summary><strong>CLI、构建后单端口访问与随附运行时</strong></summary>
@@ -236,17 +166,17 @@ sh scripts/with-runtime.sh npm --prefix frontend run dev
 
 ## 🗄️ 数据源与个人记忆
 
-默认业务数据库为 `data/tracking_orders.sqlite`，包括客户、订单、商品、发票和物流相关表。
+默认业务数据库为 `data/tracking_orders/tracking_orders.sqlite`，包括客户、订单、商品、发票和物流相关表。
 
 ```yaml
 database:
   type: sqlite
-  path: data/tracking_orders.sqlite
+  path: data/tracking_orders/tracking_orders.sqlite
 ```
 
 PostgreSQL 可改为 `type: postgres`、`url_env: MINI_DATABASE_URL`，并在启动前将连接串写入该环境变量。账号应仅具备目标表的查询权限；执行器使用只读事务。表字段还需与 Catalog 对齐，接入新业务库时应一起维护目录与索引。
 
-同一次运行选择一个业务数据源；Web 会话和检查点仍使用自身的 SQLite。扩展其他数据库时，实现 [`DatabaseAdapter`](mini/query/database.py) 并通过 `register_adapter` 注册；方言示例可放入 `catalog_data/sql_example_<dialect>.yaml`。
+同一次运行选择一个业务数据源；Web 会话和检查点仍使用自身的 SQLite。扩展其他数据库时，实现 [`DatabaseAdapter`](betterchatbi/query/database.py) 并通过 `register_adapter` 注册；方言示例可放入对应数据源的 `catalog/sql_example_<dialect>.yaml`。
 
 | 记忆设置 | 默认值 | 行为 |
 | --- | --- | --- |
@@ -254,7 +184,7 @@ PostgreSQL 可改为 `type: postgres`、`url_env: MINI_DATABASE_URL`，并在启
 | `MINI_MEMORY_USER_ID` | `local-owner` | 同一存储文件内共享个人记忆；空字符串表示按会话隔离 |
 | `MINI_MEMORY_RETENTION_DAYS` | `0` | 永久保留；正整数表示自最后修改起的保留天数 |
 
-CLI 和 Web 默认使用不同检查点文件，因此默认也使用各自的记忆存储。当前记忆检索是字面匹配、时间衰减与近期条目补充，没有启用向量语义搜索或后台自动画像。详见 [记忆系统](docs/memory-system.md)。
+CLI 和 Web 在 `var/checkpoints/` 中分别使用 `checkpoints.sqlite` 和 `web_checkpoints.sqlite`，因此默认也使用各自的记忆存储。当前记忆检索是字面匹配、时间衰减与近期条目补充，没有启用向量语义搜索或后台自动画像。详见 [记忆系统](docs/memory-system.md)。
 
 <a id="analysis"></a>
 
@@ -279,29 +209,29 @@ docker build -f Dockerfile.analysis -t betterchatbi-analysis:1 .
 固定 SQL 与计算的合成演示，无需调用模型：
 
 ```bash
-python -m mini.analysis.demo
+python -m betterchatbi.analysis.demo
 ```
 
 加入真实 Docker Python 执行并启动只读展示页：
 
 ```bash
-python -m mini.analysis.demo --python --serve
+python -m betterchatbi.analysis.demo --python --serve
 # http://127.0.0.1:8765
 ```
 
 使用配置的真实模型对合成数据开展分析：
 
 ```bash
-python -m mini.analysis.demo --llm --config config.yaml
+python -m betterchatbi.analysis.demo --llm --config config.yaml
 ```
 
 演示默认写入 `var/analysis/demo/`；实际分析服务默认写入 `var/analysis/`。查看演示产生的证据与导出 PNG：
 
 ```bash
-python -m mini.analysis.reporting --store var/analysis/demo \
+python -m betterchatbi.analysis.reporting --store var/analysis/demo \
   --session synthetic-demo --id "EVIDENCE_ID"
 
-python -m mini.analysis.reporting --store var/analysis/demo \
+python -m betterchatbi.analysis.reporting --store var/analysis/demo \
   --session synthetic-demo --id "ARTIFACT_ID" --artifact --output /tmp/analysis.png
 ```
 
@@ -311,7 +241,7 @@ python -m mini.analysis.reporting --store var/analysis/demo \
 
 </details>
 
-实现与边界见 [分析开发规格](docs/data-analysis-agent-spec.md)，实际 Docker、模型与浏览器记录见 [分析验收记录](docs/data-analysis-agent-acceptance.md)。其中 2026-11-03 的真实模型报告保留为 **partial**：数值与引用校验通过，业务原因及部分时间口径仍待核实。
+实际 Docker、模型与浏览器记录见 [分析验收记录](docs/data-analysis-agent-acceptance.md)。其中 2026-11-03 的真实模型报告保留为 **partial**：数值与引用校验通过，业务原因及部分时间口径仍待核实。
 
 <a id="validation"></a>
 
@@ -335,8 +265,6 @@ RUN_ANALYSIS_DOCKER=1 python -m pytest -q -o addopts='' tests/test_analysis_dock
 
 Docker 测试默认跳过；启用后仍可能因 daemon 或镜像缺失而跳过。PostgreSQL 集成测试需要 `TEST_POSTGRES_DSN`；仓库 [CI 配置](.github/workflows/test.yml) 提供临时 PostgreSQL 服务。离线测试使用模型替身验证流程与契约，不能替代真实模型质量评测。
 
-
-
 ### 使用范围
 
 - **本地单人模式。** 当前会话隔离与服务端固定身份不等于多用户认证；公开部署需要另行设计鉴权和会话所有权。
@@ -351,34 +279,35 @@ Docker 测试默认跳过；启用后仍可能因 daemon 或镜像缺失而跳�
 ```text
 BetterChatBI/
 ├── frontend/             Vue 页面、查询结果、审核与记忆面板
-├── mini/
+├── betterchatbi/         Python 后端包
 │   ├── agents/           主 Agent 与 Text2SQL 状态图
 │   ├── query/            业务 DSL、选表、上下文、SQL、适配器与评分
 │   ├── runtime/          模型与索引、结构化输出、上下文、历史与记忆
 │   ├── analysis/         分析工具、Docker 执行、证据存储与报告校验
 │   ├── web/              FastAPI、会话、幂等请求与暂停恢复
 │   └── cli/              命令行交互与结果展示
-├── catalog_data/         表字段目录、业务规则与查询示例
-├── data/                 样例订单数据库
-├── scripts/              运行时辅助（评测工具仅本地保留）
+├── data/                 每个数据源的 SQLite 与 Catalog
+│   ├── tracking_orders/
+│   └── california_schools/
+├── scripts/              运行时辅助
+├── evals/text2sql/        本地评测脚本、题集、计划与错题复盘
+├── var/                  本地索引、检查点、分析证据与评测结果
 ├── tests/                离线、数据库与可选 Docker 测试
 ├── requirements/         按用途拆分的依赖与验收锁文件
 └── docs/                 架构、设计与验收说明
 ```
 
+从旧目录升级时，按 `config.yaml.example` 更新本机配置中的默认数据和索引路径。先停掉旧服务，再把根目录的检查点文件及同名 SQLite 附属文件一起移入 `var/checkpoints/`。旧 `chroma_db/california_schools/` 对应 `var/chroma/california_schools/`，其余订单索引对应 `var/chroma/tracking_orders/`。
+
 想沿着一个问题读代码，可以从这条链开始：
 
-[`App.vue`](frontend/src/App.vue) → [`api.py`](mini/web/api.py) → [`service.py`](mini/web/service.py) → [`main_graph.py`](mini/agents/main_graph.py) → [`text2sql_graph.py`](mini/agents/text2sql_graph.py) → [`sqlite_adapter.py`](mini/query/sqlite_adapter.py)
-
-根目录的 `main.py`、`web_api.py`、`demo_output.py` 保留启动兼容入口。
+[`App.vue`](frontend/src/App.vue) → [`api.py`](betterchatbi/web/api.py) → [`service.py`](betterchatbi/web/service.py) → [`main_graph.py`](betterchatbi/agents/main_graph.py) → [`text2sql_graph.py`](betterchatbi/agents/text2sql_graph.py) → [`sqlite_adapter.py`](betterchatbi/query/sqlite_adapter.py)
 
 | 继续阅读 | 内容 |
 | --- | --- |
 | [代码架构](docs/architecture.md) | 模块依赖、状态、检查点与分析执行边界 |
-| [运行指南](docs/guide.md) | 详细环境配置、索引准备与早期演进记录；当前 DSL 流程以源码和本页为准 |
 | [结构化输出与上下文](docs/agent-runtime-integration.md) | Pydantic schema、上下文预算、摘要及 LangMem 接入 |
 | [记忆系统](docs/memory-system.md) | 身份范围、召回、来源、管理与删除语义 |
-| [分析开发规格](docs/data-analysis-agent-spec.md) | 工具协议、证据链与报告要求 |
 | [分析验收记录](docs/data-analysis-agent-acceptance.md) | 已执行的 Docker、模型与网页验证及限制 |
 | [订单库经典问题](docs/订单数据库50个经典问题.md) | 熟悉样例业务库与练习查询 |
 
@@ -389,6 +318,6 @@ BetterChatBI/
 **BetterChatBI · Ask → Confirm → Query → Trace**
 
 作者：**刘昱辰（Liu Yuchen）** · 项目原创代码采用 [MIT License](LICENSE)。<br />
-第三方样例材料的来源与许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。
+第三方样例材料的来源与许可需单独核对。
 
 </div>

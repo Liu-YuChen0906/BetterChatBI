@@ -8,14 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mini.query.catalog import FileCatalog
-from mini.query.execute_sql import execute_readonly_sql
-from mini.query.sqlite_adapter import SQLiteAdapter
-from mini.query.generate_sql import generate_sql, revise_sql
-from mini.cli.presentation import render_result_table
-from mini.runtime.resources import IndexStores, _check_chroma_migrations, initialize_chroma
-from mini.query.schema_linking import SchemaLinker
-from mini.query.sql_context import build_sql_context
+from betterchatbi.query.catalog import FileCatalog
+from betterchatbi.query.execute_sql import execute_readonly_sql
+from betterchatbi.query.sqlite_adapter import SQLiteAdapter
+from betterchatbi.query.generate_sql import generate_sql, revise_sql
+from betterchatbi.cli.presentation import render_result_table
+from betterchatbi.runtime.resources import IndexStores, _check_chroma_migrations, initialize_chroma
+from betterchatbi.query.schema_linking import SchemaLinker
+from betterchatbi.query.sql_context import build_sql_context
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -101,14 +101,14 @@ def make_linker(responses, *, fail=False):
     参数输入：responses（list[dict]）是模型响应序列；fail（bool）控制检索异常。
     输出：tuple[SchemaLinker, FakeLLM, IndexStores]，供测试调用及检查记录。
     """
-    catalog = FileCatalog(PROJECT_DIR / "catalog_data")
+    catalog = FileCatalog(PROJECT_DIR / "data" / "tracking_orders" / "catalog")
     llm = FakeLLM(responses)
     indexes = IndexStores(
         FakeStore(fail=fail),
         FakeStore(["Show order status and customer information"], fail=fail),
         FakeStore(["Find all pending orders with customer information"], fail=fail),
     )
-    linker = SchemaLinker(catalog, indexes, llm, SQLiteAdapter(PROJECT_DIR / "data" / "tracking_orders.sqlite"))
+    linker = SchemaLinker(catalog, indexes, llm, SQLiteAdapter(PROJECT_DIR / "data" / "tracking_orders" / "tracking_orders.sqlite"))
     return linker, llm, indexes
 
 
@@ -179,7 +179,7 @@ def test_no_candidate_table(monkeypatch):
     参数输入：monkeypatch（pytest fixture）替换字段匹配结果为空间外字段。
     输出：None；断言原有异常文本及仅发生一次模型调用。
     """
-    from mini.query import schema_linking
+    from betterchatbi.query import schema_linking
 
     linker, llm, _ = make_linker([question_response()])
     monkeypatch.setattr(schema_linking, "_related_columns", lambda *_: {"not_a_real_column"})
@@ -213,7 +213,7 @@ def test_link_from_info_does_not_extract_again(monkeypatch):
     参数输入：monkeypatch（pytest fixture）把重复提取替换为测试失败。
     输出：None；断言选表成功且模型只调用一次。
     """
-    from mini.query import schema_linking
+    from betterchatbi.query import schema_linking
 
     linker, llm, _ = make_linker([selection_response()])
     monkeypatch.setattr(schema_linking, "extract_question", lambda *_: pytest.fail("duplicate extraction"))
@@ -221,6 +221,67 @@ def test_link_from_info_does_not_extract_again(monkeypatch):
     linked = linker.link_from_info(info)
     assert [item.table for item in linked.selected] == ["Customers", "Orders"]
     assert len(llm.calls) == 1
+
+
+def test_link_trace_distinguishes_candidate_filter_from_model_selection(monkeypatch):
+    from betterchatbi.query.schema_linking import QuestionInfo
+
+    linker, _, indexes = make_linker([{"tables": [{"table": "Customers", "columns": ["customer_name"]}]}])
+    monkeypatch.setattr(indexes.columns, "similarity_search_with_score", lambda query, k: [
+        (SimpleNamespace(metadata={"column_name": "customer_name"}), 0.2),
+        (SimpleNamespace(metadata={"column_name": "order_status"}), 0.55),
+    ])
+    info = QuestionInfo("Show customer name and order status", ["customer_name", "order_status"], [], [])
+    trace = {}
+    linked = linker.link_from_info(info, trace=trace)
+
+    assert trace["vector_query"] == "customer_name order_status"
+    assert trace["vector_hits"][1] == {"column": "order_status", "distance": 0.55, "accepted": False}
+    assert "order_status" in trace["text_matches"]
+    assert "order_status" in trace["candidate_tables"]["Orders"]
+    assert [item.table for item in linked.selected] == ["Customers"]
+    assert trace["selection_attempts"] == [{"tables": [{"table": "Customers", "columns": ["customer_name"]}]}]
+
+
+def test_link_expands_from_event_through_attendance_to_member(tmp_path):
+    from betterchatbi.query.schema_linking import QuestionInfo
+
+    database = tmp_path / "club.sqlite"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript("""
+            CREATE TABLE event (id INTEGER PRIMARY KEY, event_name TEXT);
+            CREATE TABLE member (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT);
+            CREATE TABLE attendance (
+                link_to_event INTEGER REFERENCES event(id),
+                link_to_member INTEGER REFERENCES member(id)
+            );
+            CREATE TABLE unrelated (value TEXT);
+        """)
+    adapter = SQLiteAdapter(database)
+    tables = adapter.list_columns(["event", "member", "attendance", "unrelated"])
+    catalog = SimpleNamespace(
+        get_table_list=lambda: list(tables),
+        get_column_list=lambda table=None: [{"column_name": column} for column in tables.get(table, ())],
+        get_table_information=lambda table: {},
+        get_table_selection_examples=lambda: [],
+    )
+    empty_store = SimpleNamespace(
+        similarity_search_with_score=lambda query, k: [],
+        max_marginal_relevance_search=lambda query, k, fetch_k: [],
+    )
+    llm = FakeLLM([{"tables": [
+        {"table": "attendance", "columns": ["link_to_event", "link_to_member"]},
+        {"table": "member", "columns": ["id", "first_name", "last_name"]},
+    ]}])
+    linker = SchemaLinker(catalog, IndexStores(empty_store, empty_store, empty_store), llm, adapter)
+    info = QuestionInfo("List students who attended more than seven events", ["event name"], [], [])
+    trace = {}
+    linked = linker.link_from_info(info, trace=trace)
+
+    assert trace["candidate_tables"] == {"event": ["event_name"], "attendance": [], "member": []}
+    assert trace["foreign_key_tables_added"] == ["attendance", "member"]
+    assert "attendance.link_to_member = member.id" in llm.calls[0][0]
+    assert [table.table for table in linked.selected] == ["attendance", "member"]
 
 
 def test_retrieval_failure_keeps_text_match_and_table_context(capsys):
@@ -332,9 +393,9 @@ def test_main_displays_graph_result(monkeypatch, capsys, tmp_path):
     参数输入：pytest 的替换工具、输出捕获工具和临时目录。
     输出：None；断言图收到初始问题及完整的终端文本。
     """
-    from mini.cli import main
+    from betterchatbi.cli import main
 
-    from mini.runtime.query_history import QueryHistory
+    from betterchatbi.runtime.query_history import QueryHistory
 
     result = {"status": "success", "columns": ["id"], "rows": [[1]], "truncated": False, "error": None}
 
@@ -386,7 +447,7 @@ def test_main_resumes_pending_clarification(monkeypatch, capsys, tmp_path):
     参数输入：pytest 的替换工具、输出捕获工具和临时目录。
     输出：None；断言恢复值和终端澄清提示。
     """
-    from mini.cli import main
+    from betterchatbi.cli import main
 
     class FakeGraph:
         """类用途：模拟带未处理澄清中断的检查点图。"""
@@ -437,7 +498,7 @@ def test_main_resumes_pending_clarification(monkeypatch, capsys, tmp_path):
 )
 def test_review_menu_uses_letters_and_natural_language(monkeypatch, capsys, letter, feedback, expected):
     """审核菜单接受大小写 A～E，修改选项只返回自然语言反馈。"""
-    from mini.cli import main
+    from betterchatbi.cli import main
 
     answers = iter([letter] + ([feedback] if feedback is not None else []))
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
@@ -457,7 +518,7 @@ def test_review_menu_uses_letters_and_natural_language(monkeypatch, capsys, lett
 
 def test_review_menu_hides_edits_at_limit_and_reprompts_empty_feedback(monkeypatch, capsys):
     """菜单遵守图的可选项，并要求修改说明非空。"""
-    from mini.cli import main
+    from betterchatbi.cli import main
 
     answers = iter(["b", "E"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
@@ -482,9 +543,9 @@ def test_chroma_collections_keep_names_and_existing_index_rule(monkeypatch, tmp_
     参数输入：monkeypatch（pytest fixture）替换 Chroma；tmp_path 提供索引路径。
     输出：None；断言带名称的集合可访问，文档不一致时仍抛 RuntimeError。
     """
-    from mini.runtime import resources
+    from betterchatbi.runtime import resources
 
-    catalog = FileCatalog(PROJECT_DIR / "catalog_data")
+    catalog = FileCatalog(PROJECT_DIR / "data" / "tracking_orders" / "catalog")
     expected = {
         "columns": [f"{column['column_name']}: {column['display_name']}" for column in catalog.get_column_list()],
         "table_selection_example": [question for question, _ in catalog.get_table_selection_examples()],
@@ -528,7 +589,7 @@ def test_chroma_collections_keep_names_and_existing_index_rule(monkeypatch, tmp_
 
 def test_load_resources_separates_catalog_and_chroma_and_reads_config_once(monkeypatch, tmp_path):
     """组装资源时复用同一份配置和 Catalog，并正确解析相对路径。"""
-    from mini.runtime import resources
+    from betterchatbi.runtime import resources
 
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
@@ -579,7 +640,7 @@ def test_load_resources_separates_catalog_and_chroma_and_reads_config_once(monke
 
 def test_create_llm_still_accepts_config_path(monkeypatch, tmp_path):
     """独立创建模型时仍能从传入路径读取并校验配置。"""
-    from mini.runtime import resources
+    from betterchatbi.runtime import resources
 
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
@@ -599,7 +660,7 @@ def test_chroma_version_mismatch_reports_clear_error(tmp_path):
     输出：None；断言错误指出具体不受支持的迁移版本。
     """
     import chromadb
-    from mini.runtime import resources
+    from betterchatbi.runtime import resources
 
     from chromadb.config import Settings
 

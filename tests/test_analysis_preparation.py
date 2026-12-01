@@ -3,10 +3,10 @@
 import pytest
 from langchain_core.messages import AIMessage
 
-from mini.analysis.models import AnalysisTask
-from mini.analysis.store import EvidenceStore
-from mini.analysis.validation import submit_report
-from mini.web.service import ServiceError, WebSessionService
+from betterchatbi.analysis.models import AnalysisTask
+from betterchatbi.analysis.store import EvidenceStore
+from betterchatbi.analysis.validation import submit_report
+from betterchatbi.web.service import ServiceError, WebSessionService
 from tests.test_agent_graph import FakeRoutingLLM
 
 QUESTION = "分析2026年5月相比4月的订单量变化，按客户所在州分解贡献并生成Python图表。"
@@ -134,7 +134,7 @@ def test_repair_exhaustion_returns_a_failed_report_without_sticking_session(tmp_
 
 
 def test_old_interrupted_prepare_checkpoint_can_now_be_retried(tmp_path, monkeypatch):
-    import mini.analysis.preparation as preparation
+    import betterchatbi.analysis.preparation as preparation
 
     raw = valid_task()
     raw["time_range"]["description"] = "五月自然月"
@@ -182,8 +182,8 @@ def test_bad_timezone_and_mixed_aware_dates_are_controlled_validation_errors():
 
 
 def test_recovery_budget_is_bounded_and_audited(tmp_path):
-    from mini.analysis.delegation import AnalysisService
-    from mini.analysis.models import AnalysisConfig
+    from betterchatbi.analysis.delegation import AnalysisService
+    from betterchatbi.analysis.models import AnalysisConfig
 
     service = AnalysisService(
         AnalysisConfig(max_model_calls=20, evidence_dir=str(tmp_path / "audit")),

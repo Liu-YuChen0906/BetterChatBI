@@ -5,13 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mini.agents.main_graph import build_agent_graph, create_text2sql_tool, new_agent_turn
+from betterchatbi.agents.main_graph import build_agent_graph, create_text2sql_tool, new_agent_turn
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
-from mini.runtime.query_history import QueryHistory
-from mini.query.schema_linking import QuestionInfo
-from mini.query.sql_quality import QualityScore
+from betterchatbi.runtime.query_history import QueryHistory
+from betterchatbi.query.schema_linking import QuestionInfo
+from betterchatbi.query.sql_quality import QualityScore
 from tests.test_text2sql_graph import _error, _make_graph, _success, invoke_query
 
 

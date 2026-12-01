@@ -11,13 +11,13 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import Field
 
-from mini.agents.main_graph import build_agent_graph, new_agent_turn
-from mini.analysis.delegation import AnalysisService
-from mini.analysis.models import AnalysisConfig
-from mini.query.schema_linking import QuestionInfo
-from mini.query.sql_quality import QualityScore
-from mini.runtime.query_history import QueryHistory
-from mini.runtime.resources import RuntimeResources
+from betterchatbi.agents.main_graph import build_agent_graph, new_agent_turn
+from betterchatbi.analysis.delegation import AnalysisService
+from betterchatbi.analysis.models import AnalysisConfig
+from betterchatbi.query.schema_linking import QuestionInfo
+from betterchatbi.query.sql_quality import QualityScore
+from betterchatbi.runtime.query_history import QueryHistory
+from betterchatbi.runtime.resources import RuntimeResources
 from tests.test_agent_graph import FakeRoutingLLM
 from tests.test_text2sql_graph import _make_graph, _success, approve_dsl, invoke_query
 
@@ -211,8 +211,8 @@ def test_restart_then_resume_analysis_query(tmp_path, monkeypatch):
 
 
 def test_budget_exhausted_at_sql_score_is_not_a_human_review(tmp_path, monkeypatch):
-    from mini.agents import text2sql_graph
-    from mini.runtime.limits import ExecutionBudgetExceeded
+    from betterchatbi.agents import text2sql_graph
+    from betterchatbi.runtime.limits import ExecutionBudgetExceeded
 
     model = ScriptedAnalysisModel()
     graph, connection, service, calls = analysis_parent(tmp_path, monkeypatch, model)
@@ -240,8 +240,8 @@ def test_budget_exhausted_at_sql_score_is_not_a_human_review(tmp_path, monkeypat
 
 
 def test_text_only_finish_gets_one_bounded_report_completion(tmp_path, monkeypatch):
-    from mini.analysis.models import AnalysisTask
-    from mini.analysis.validation import submit_report
+    from betterchatbi.analysis.models import AnalysisTask
+    from betterchatbi.analysis.validation import submit_report
 
     service = AnalysisService(
         AnalysisConfig(evidence_dir=str(tmp_path)), None, lambda: None
@@ -258,7 +258,7 @@ def test_text_only_finish_gets_one_bounded_report_completion(tmp_path, monkeypat
             return {"messages": [AIMessage(content="done")]}
 
     monkeypatch.setattr(
-        "mini.analysis.agent.build_data_analysis_agent", lambda *a: Graph()
+        "betterchatbi.analysis.agent.build_data_analysis_agent", lambda *a: Graph()
     )
     result = service.invoke("s", run, {})
     assert len(calls) == 2 and result["report_id"]
@@ -273,7 +273,7 @@ def test_text_only_finish_gets_one_bounded_report_completion(tmp_path, monkeypat
             return {"messages": [AIMessage(content="done")]}
 
     monkeypatch.setattr(
-        "mini.analysis.agent.build_data_analysis_agent", lambda *a: Refuses()
+        "betterchatbi.analysis.agent.build_data_analysis_agent", lambda *a: Refuses()
     )
     result = service.invoke("s", run2, {})
     assert len(calls) == 2 and result["status"] == "failed"

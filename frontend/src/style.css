@@ -85,3 +85,37 @@
   .query-review-badge { grid-column: 2; justify-self: start; margin-left: 0; }
   .query-review-details > div { grid-template-columns: 1fr; gap: 2px; }
 }
+
+.source-label {
+  flex: none;
+  color: #36615f;
+  white-space: nowrap;
+}
+.topbar .source-label {
+  padding: 4px 8px;
+  border: 1px solid #d5e4e2;
+  border-radius: 7px;
+  font-size: 11px;
+}
+.session-dialog {
+  width: min(360px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid #dce7ed;
+  border-radius: 12px;
+  color: #263444;
+  box-shadow: 0 12px 40px #1933422b;
+}
+.session-dialog::backdrop { background: #172c3a63; }
+.session-dialog h2 { margin: 0 0 20px; font-size: 18px; }
+.session-dialog label { font-size: 13px; }
+.session-dialog select {
+  display: block;
+  width: 100%;
+  margin: 6px 0 20px;
+  padding: 9px 10px;
+  border: 1px solid #d5e0e7;
+  border-radius: 7px;
+  background: #fff;
+  color: inherit;
+}
+.session-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }

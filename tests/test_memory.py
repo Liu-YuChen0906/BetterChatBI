@@ -4,9 +4,9 @@ import sqlite3
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from mini.runtime.memory import MemoryStore, create_memory_tools, memory_scope
-from mini.runtime.query_history import QueryHistory
-from mini.agents.main_graph import build_agent_graph, new_agent_turn
+from betterchatbi.runtime.memory import MemoryStore, create_memory_tools, memory_scope
+from betterchatbi.runtime.query_history import QueryHistory
+from betterchatbi.agents.main_graph import build_agent_graph, new_agent_turn
 from tests.test_agent_graph import FakeRoutingLLM
 
 
@@ -54,7 +54,7 @@ def test_memory_tool_round_trip_in_graph(tmp_path):
 
 def test_policy_limits_credentials_expiry_and_disabled(tmp_path):
     import pytest
-    from mini.runtime.memory_config import MemoryConfig
+    from betterchatbi.runtime.memory_config import MemoryConfig
     path = tmp_path / 'policy.sqlite'
     store = MemoryStore(path, MemoryConfig(max_items=1, retention_days=1))
     with pytest.raises(ValueError, match='疑似凭据'):
@@ -63,7 +63,7 @@ def test_policy_limits_credentials_expiry_and_disabled(tmp_path):
     with pytest.raises(ValueError, match='容量'):
         store.manage('a', 'create', '另一条', '', 's', 1)
     assert store.recall('a', 'unrelated question')[0]['content'] == '中文回复'
-    from mini.runtime.memory import namespace
+    from betterchatbi.runtime.memory import namespace
     with store.backend() as backend:
         for item in backend.search(namespace('a')):
             backend.put(namespace('a'), item.key, {**item.value, 'updated_at': '2000-01-01T00:00:00+00:00'})
@@ -76,7 +76,7 @@ def test_policy_limits_credentials_expiry_and_disabled(tmp_path):
 
 def test_web_memory_management_and_cross_chat(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from mini.web.api import create_app
+    from betterchatbi.web.api import create_app
     from tests.test_web_service import service_for
     service, _ = service_for(tmp_path, monkeypatch, [AIMessage(content='你好')])
     with TestClient(create_app(lambda: service)) as client:
@@ -99,7 +99,7 @@ def test_web_memory_management_and_cross_chat(tmp_path, monkeypatch):
 
 def test_legacy_migration_preserves_source_and_does_not_resurrect(tmp_path):
     from uuid import uuid4
-    from mini.runtime.memory import namespace
+    from betterchatbi.runtime.memory import namespace
     path = tmp_path / 'legacy.sqlite'
     identity = uuid4().hex
     with sqlite3.connect(path) as db:

@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from mini.analysis.execution.docker import DockerExecutor
-from mini.analysis.models import AnalysisConfig
+from betterchatbi.analysis.execution.docker import DockerExecutor
+from betterchatbi.analysis.models import AnalysisConfig
 from tests.test_analysis import PARAMS, dataset
 from tests.test_analysis import runtime as runtime
 
@@ -66,7 +66,7 @@ save_dataset(d.rename('delta').reset_index(),'deltas',units={{'delta':'元'}})
     assert runtime.store.get("session", output["output_dataset_ids"][0])["units"] == {
         "delta": "元"
     }
-    from mini.analysis.validation import submit_report
+    from betterchatbi.analysis.validation import submit_report
     from tests.test_analysis import fact
 
     report = submit_report(

@@ -1,0 +1,22 @@
+schools:
+  - County
+  - District
+  - School
+  - City
+  - StatusType
+  - DOCType
+  - SOCType
+  - EdOpsName
+  - EILName
+frpm:
+  - County Name
+  - District Name
+  - School Name
+  - District Type
+  - School Type
+  - Educational Option Type
+  - Academic Year
+satscores:
+  - cname
+  - dname
+  - sname

@@ -10,13 +10,20 @@ default_llm:
 # Catalog 使用文件存储，Chroma 保存三组检索索引。
 catalog_store:
   store_type: file_system
-  data_path: catalog_data
-vector_db_path: chroma_db
+  data_path: data/tracking_orders/catalog
+vector_db_path: var/chroma/tracking_orders
 
-# 业务数据库。省略本段时使用 data/tracking_orders.sqlite。
+# 默认从 SQLite 构建进程内取值索引，字段白名单在各库 Catalog 的 value_columns.yaml。
+# 配置 Elasticsearch 后，按数据源建立独立索引，再从 Elasticsearch 召回取值。
+# value_retrieval:
+#   elasticsearch_url: http://127.0.0.1:9200
+#   api_key_env: MINI_ELASTICSEARCH_API_KEY
+
+# 订单库连接。省略本段时使用 data/tracking_orders/tracking_orders.sqlite。
+# 网页学校库使用项目内的 data/california_schools/california_schools.sqlite。
 database:
   type: sqlite
-  path: data/tracking_orders.sqlite
+  path: data/tracking_orders/tracking_orders.sqlite
 # 切换到 PostgreSQL 时改为：
 # database:
 #   type: postgres

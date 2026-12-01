@@ -8,12 +8,12 @@
 
 | 阶段 | 新增/修改文件 | 已验证内容 |
 | --- | --- | --- |
-| 协议与存储 | `mini/analysis/models.py`、`store.py` | 版本化协议、SQLite、不可变快照/源码/日志/PNG、hash、会话权限、幂等、删除与保留期 |
+| 协议与存储 | `betterchatbi/analysis/models.py`、`store.py` | 版本化协议、SQLite、不可变快照/源码/日志/PNG、hash、会话权限、幂等、删除与保留期 |
 | 查询证据 | `tools/runtime.py`、`delegation.py` | 本步骤 Text2SQL、多次 SQL 不覆盖、失败尝试留档、暂停/重启恢复、检查点前崩溃时复用已完成 SQL |
 | Python | `execution/`、`Dockerfile.analysis`、`requirements/executor.txt` | 实际编写与执行、源码预先持久化、容器身份、真实退出码、输出导入、修复预算、取消、宿主中断后的明确失败 |
 | 计算与报告 | `tools/statistics.py`、`validation.py`、`agent.py` | 七类固定工具、数值与单位、JSON Pointer、快照重算、强类型报告、受控事实文本、Python 支持级别 |
-| 主图与展示 | `mini/agents/main_graph.py`、`mini/cli/`、`mini/web/`、`frontend/src/components/` | 分析路由、run 身份、报告交接、分页快照、源码与日志、父证据、PNG、刷新、取消与会话清理 |
-| 演示与文档 | `mini/analysis/demo.py`、`reporting.py`、新增分析测试、README、architecture | 可复现合成演示、真实 LLM 模式、证据查看/导出、安装与能力边界 |
+| 主图与展示 | `betterchatbi/agents/main_graph.py`、`betterchatbi/cli/`、`betterchatbi/web/`、`frontend/src/components/` | 分析路由、run 身份、报告交接、分页快照、源码与日志、父证据、PNG、刷新、取消与会话清理 |
+| 演示与文档 | `betterchatbi/analysis/demo.py`、`reporting.py`、新增分析测试、README、architecture | 可复现合成演示、真实 LLM 模式、证据查看/导出、安装与能力边界 |
 
 默认 `analysis.enabled=false`。本地实际配置已开启分析；新分析关闭后，已有存档仍可读取与清理。模型的默认文件、shell 与再委派工具通过模型/工具两层白名单禁用，只有规划和证据工具可用。
 
@@ -90,9 +90,9 @@ Python 验证包含真实计算/PNG/派生数据集单位、语法失败后修�
 查看本次实际 Python 证据与源码：
 
 ```bash
-python -m mini.analysis.reporting --store var/analysis/demo --session synthetic-demo --id ev_6c1a5df18ee447448a1b0546586e23af
-python -m mini.analysis.reporting --store var/analysis/demo --session synthetic-demo --id art_c655ffa856634a4dac2b9954bbaeb418 --artifact
-python -m mini.analysis.reporting --store var/analysis/demo --session synthetic-demo --id art_bf3d6d0fb53448a5a39410f1eae58ae4 --artifact --output /tmp/analysis-chart.png
+python -m betterchatbi.analysis.reporting --store var/analysis/demo --session synthetic-demo --id ev_6c1a5df18ee447448a1b0546586e23af
+python -m betterchatbi.analysis.reporting --store var/analysis/demo --session synthetic-demo --id art_c655ffa856634a4dac2b9954bbaeb418 --artifact
+python -m betterchatbi.analysis.reporting --store var/analysis/demo --session synthetic-demo --id art_bf3d6d0fb53448a5a39410f1eae58ae4 --artifact --output /tmp/analysis-chart.png
 ```
 
 ## 复现与边界
@@ -100,8 +100,8 @@ python -m mini.analysis.reporting --store var/analysis/demo --session synthetic-
 ```bash
 python -m pip install -r requirements/analysis-dev.lock
 docker build -f Dockerfile.analysis -t betterchatbi-analysis:1 .
-python -m mini.analysis.demo --python
-python -m mini.analysis.demo --llm --config config.yaml
+python -m betterchatbi.analysis.demo --python
+python -m betterchatbi.analysis.demo --llm --config config.yaml
 RUN_ANALYSIS_DOCKER=1 python -m pytest -q -o addopts='' tests/test_analysis_docker.py
 cd frontend
 npm ci

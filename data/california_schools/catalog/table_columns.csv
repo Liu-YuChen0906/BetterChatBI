@@ -1,0 +1,90 @@
+db_name,table_name,column_name
+,frpm,CDSCode
+,frpm,Academic Year
+,frpm,County Code
+,frpm,District Code
+,frpm,School Code
+,frpm,County Name
+,frpm,District Name
+,frpm,School Name
+,frpm,District Type
+,frpm,School Type
+,frpm,Educational Option Type
+,frpm,NSLP Provision Status
+,frpm,Charter School (Y/N)
+,frpm,Charter School Number
+,frpm,Charter Funding Type
+,frpm,IRC
+,frpm,Low Grade
+,frpm,High Grade
+,frpm,Enrollment (K-12)
+,frpm,Free Meal Count (K-12)
+,frpm,Percent (%) Eligible Free (K-12)
+,frpm,FRPM Count (K-12)
+,frpm,Percent (%) Eligible FRPM (K-12)
+,frpm,Enrollment (Ages 5-17)
+,frpm,Free Meal Count (Ages 5-17)
+,frpm,Percent (%) Eligible Free (Ages 5-17)
+,frpm,FRPM Count (Ages 5-17)
+,frpm,Percent (%) Eligible FRPM (Ages 5-17)
+,frpm,2013-14 CALPADS Fall 1 Certification Status
+,satscores,cds
+,satscores,rtype
+,satscores,sname
+,satscores,dname
+,satscores,cname
+,satscores,enroll12
+,satscores,NumTstTakr
+,satscores,AvgScrRead
+,satscores,AvgScrMath
+,satscores,AvgScrWrite
+,satscores,NumGE1500
+,schools,CDSCode
+,schools,NCESDist
+,schools,NCESSchool
+,schools,StatusType
+,schools,County
+,schools,District
+,schools,School
+,schools,Street
+,schools,StreetAbr
+,schools,City
+,schools,Zip
+,schools,State
+,schools,MailStreet
+,schools,MailStrAbr
+,schools,MailCity
+,schools,MailZip
+,schools,MailState
+,schools,Phone
+,schools,Ext
+,schools,Website
+,schools,OpenDate
+,schools,ClosedDate
+,schools,Charter
+,schools,CharterNum
+,schools,FundingType
+,schools,DOC
+,schools,DOCType
+,schools,SOC
+,schools,SOCType
+,schools,EdOpsCode
+,schools,EdOpsName
+,schools,EILCode
+,schools,EILName
+,schools,GSoffered
+,schools,GSserved
+,schools,Virtual
+,schools,Magnet
+,schools,Latitude
+,schools,Longitude
+,schools,AdmFName1
+,schools,AdmLName1
+,schools,AdmEmail1
+,schools,AdmFName2
+,schools,AdmLName2
+,schools,AdmEmail2
+,schools,AdmFName3
+,schools,AdmLName3
+,schools,AdmEmail3
+,schools,LastUpdate

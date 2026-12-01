@@ -1,0 +1,29 @@
+"":
+  schools:
+    description: California public school directory, including school status, district, county, and program attributes.
+    selection_rule: Use this directory for school counts, status, school type, openings and closures, and geographic filters.
+    sql_rule: >-
+      CDSCode identifies a school directory record. County, District and City describe different geographic levels.
+      Filter StatusType only when the question limits school status. OpenDate and ClosedDate refer to school opening
+      and closure. Use CDSCode for school-level joins to frpm.CDSCode and satscores.cds.
+  satscores:
+    description: SAT participation and performance, including school and district summary rows.
+    selection_rule: Use this table for SAT test takers, average subject scores and counts scoring at least 1500.
+    derived_metric: >-
+      The share of SAT test takers scoring at least 1500 is NumGE1500 divided by NumTstTakr.
+      Use real division and guard division by zero. Multiply by 100 when the requested unit is percent.
+    sql_rule: >-
+      rtype = 'S' identifies school rows and rtype = 'D' identifies district summaries.
+      Use the grain requested by the question and avoid summing both. At school grain join cds to schools.CDSCode
+      when directory attributes are needed. enroll12 counts grade-12 enrollment and NumTstTakr counts SAT test takers.
+  frpm:
+    description: School-level enrollment and free or reduced-price meal eligibility for the recorded academic year.
+    selection_rule: Use this table for enrollment and free-meal or free/reduced-price meal eligibility.
+    derived_metric: >-
+      For a combined eligibility rate, divide the sum of eligible counts by the sum of enrollment for the same
+      population. Use real division and guard division by zero. Multiply by 100 when the requested unit is percent.
+    sql_rule: >-
+      Join frpm.CDSCode to schools.CDSCode when directory attributes are needed.
+      Use the same population for numerator and denominator (K-12 or ages 5-17).
+      Free Meal Count and FRPM Count measure different eligibility groups. The stored Percent (%) fields use ratios from 0 to 1.
+      Quote SQLite identifiers containing spaces or punctuation.

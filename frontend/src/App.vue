@@ -12,7 +12,10 @@ type Message = {
   payload: Record<string, any>
   created_at: string
 }
-type SessionSummary = { id: string; title: string; status: Status; updated_at: string }
+type SessionSummary = {
+  id: string; title: string; status: Status; updated_at: string; data_source: string; data_source_name: string
+}
+type DataSource = { id: string; name: string }
 type Session = SessionSummary & {
   turn_id: number
   analysis_run_id?: string
@@ -21,6 +24,10 @@ type Session = SessionSummary & {
 }
 
 const memoryOpen = ref(false)
+const newSessionDialog = ref<HTMLDialogElement | null>(null)
+const dataSources = ref<DataSource[]>([])
+const newDataSource = ref('')
+const creatingSession = ref(false)
 const sessions = ref<SessionSummary[]>([])
 const current = ref<Session | null>(null)
 const draft = ref('')
@@ -50,10 +57,16 @@ const decisionLabels: Record<string, string> = {
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...options,
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
   })
+  if (!response.headers.get('Content-Type')?.includes('application/json')) {
+    throw new Error('接口没有返回 JSON，请刷新 BetterChatBI 后重试。')
+  }
   const body = await response.json()
-  if (!response.ok) throw new Error(body.detail || `请求失败（${response.status}）`)
+  if (!response.ok) {
+    throw new Error(typeof body.detail === 'string' ? body.detail : `请求失败（${response.status}）`)
+  }
   return body as T
 }
 
@@ -61,10 +74,17 @@ async function refreshList() {
   sessions.value = await api<SessionSummary[]>('/api/sessions')
 }
 
+function rememberSession(id: string) {
+  const url = new URL(window.location.href)
+  url.searchParams.set('session', id)
+  window.history.replaceState(window.history.state, '', url)
+  localStorage.setItem('mini-openchatbi-session', id)
+}
+
 async function showSession(id: string) {
   error.value = ''
   current.value = await api<Session>(`/api/sessions/${id}`)
-  localStorage.setItem('mini-openchatbi-session', id)
+  rememberSession(id)
   sidebarOpen.value = false
   answer.value = ''
   feedback.value = ''
@@ -84,15 +104,34 @@ async function refreshCurrent() {
   }
 }
 
-async function createSession() {
+async function openNewSession() {
   try {
-    const session = await api<Session>('/api/sessions', { method: 'POST' })
+    if (!dataSources.value.length) dataSources.value = await api<DataSource[]>('/api/data-sources')
+    newDataSource.value = dataSources.value[0]?.id || ''
+    if (!newSessionDialog.value?.open) newSessionDialog.value?.showModal()
+  } catch (caught) { error.value = messageOf(caught) }
+}
+
+async function createSession() {
+  if (creatingSession.value || !newDataSource.value) return
+  creatingSession.value = true
+  try {
+    const session = await api<Session>('/api/sessions', {
+      method: 'POST', body: JSON.stringify({ data_source: newDataSource.value }),
+    })
     current.value = session
-    localStorage.setItem('mini-openchatbi-session', session.id)
+    rememberSession(session.id)
     sidebarOpen.value = false
     error.value = ''
+    newSessionDialog.value?.close()
+    answer.value = ''
+    feedback.value = ''
+    decision.value = 'approve'
     await refreshList()
-  } catch (caught) { error.value = messageOf(caught) }
+  } catch (caught) {
+    newSessionDialog.value?.close()
+    error.value = messageOf(caught)
+  } finally { creatingSession.value = false }
 }
 
 async function submitMessage() {
@@ -210,7 +249,8 @@ async function scrollBottom() { await nextTick(); bottom.value?.scrollIntoView({
 onMounted(async () => {
   try {
     await refreshList()
-    const saved = localStorage.getItem('mini-openchatbi-session')
+    const saved = new URL(window.location.href).searchParams.get('session')
+      || localStorage.getItem('mini-openchatbi-session')
     if (saved && sessions.value.some(item => item.id === saved)) await showSession(saved)
     else if (sessions.value.length) await showSession(sessions.value[0].id)
     poll = setInterval(() => {
@@ -223,16 +263,29 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
 
 <template>
   <MemoryPanel v-if="memoryOpen && currentId" :session-id="currentId" @close="memoryOpen = false" />
+  <dialog ref="newSessionDialog" class="session-dialog" aria-labelledby="new-session-title">
+    <form @submit.prevent="createSession">
+      <h2 id="new-session-title">新建会话</h2>
+      <label for="new-session-source">数据库</label>
+      <select id="new-session-source" v-model="newDataSource" :disabled="creatingSession" autofocus>
+        <option v-for="source in dataSources" :key="source.id" :value="source.id">{{ source.name }}</option>
+      </select>
+      <div class="session-dialog-actions">
+        <button type="button" class="subtle-button" :disabled="creatingSession" @click="newSessionDialog?.close()">取消</button>
+        <button type="submit" class="primary-button" :disabled="creatingSession || !newDataSource">创建会话</button>
+      </div>
+    </form>
+  </dialog>
   <div class="app-shell">
     <aside class="sidebar" :class="{ open: sidebarOpen }">
-      <div class="brand"><span class="brand-mark">◈</span><div><strong>Mini OpenChatBI</strong><small>数据对话工作台</small></div></div>
-      <button class="new-button" @click="createSession"><span>＋</span> 新建会话</button>
+      <div class="brand"><span class="brand-mark">◈</span><div><strong>BetterChatBI</strong><small>数据对话工作台</small></div></div>
+      <button class="new-button" @click="openNewSession"><span>＋</span> 新建会话</button>
       <button class="new-button" :disabled="!currentId" @click="memoryOpen = true">管理记忆</button>
       <div class="sidebar-heading">最近会话 <span>{{ sessions.length }}</span></div>
       <div class="session-list">
         <button v-for="session in sessions" :key="session.id" class="session-item" :class="{ selected: currentId === session.id }" @click="showSession(session.id)">
           <span class="session-title">{{ session.title }}</span>
-          <span class="session-meta"><span>{{ dateText(session.updated_at) }}</span><span v-if="session.status !== 'idle'" class="small-status">{{ statusLabel[session.status] }}</span></span>
+          <span class="session-meta"><span class="source-label">{{ session.data_source_name }}</span><span>{{ dateText(session.updated_at) }}</span><span v-if="session.status !== 'idle'" class="small-status">{{ statusLabel[session.status] }}</span></span>
         </button>
       </div>
       <div class="sidebar-foot">本地单人使用 · 数据保存在本机</div>
@@ -241,7 +294,7 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
     <main class="main-panel">
       <header class="topbar">
         <button class="menu-button" aria-label="切换侧栏" @click="sidebarOpen = !sidebarOpen">☰</button>
-        <div class="topbar-title"><strong>{{ current?.title || 'Mini OpenChatBI' }}</strong><span v-if="current" class="status-pill" :class="current.status">{{ statusLabel[current.status] }}</span></div>
+        <div class="topbar-title"><strong>{{ current?.title || 'BetterChatBI' }}</strong><span v-if="current" class="source-label">{{ current.data_source_name }}</span><span v-if="current" class="status-pill" :class="current.status">{{ statusLabel[current.status] }}</span></div>
         <button class="subtle-button" @click="refreshCurrent" :disabled="!current">刷新</button>
       </header>
       <div v-if="error" class="error-banner" role="alert">{{ error }} <button @click="error = ''">关闭</button></div>
@@ -250,12 +303,12 @@ onUnmounted(() => { if (poll) clearInterval(poll) })
           <div class="welcome-icon">◈</div>
           <h1>从一个问题开始</h1>
           <p>询问业务数据，查看 SQL 和结果；需要补充信息或人工审核时，在这里继续处理。</p>
-          <button v-if="!current" class="new-button" @click="createSession">新建会话</button>
+          <button v-if="!current" class="new-button" @click="openNewSession">新建会话</button>
         </div>
         <div v-for="item in current?.messages || []" :key="item.id" class="message-row" :class="item.role">
           <div class="avatar">{{ item.role === 'user' ? '我' : '◈' }}</div>
           <div class="message-content">
-            <div class="message-author">{{ item.role === 'user' ? '你' : 'Mini OpenChatBI' }} <time>{{ dateText(item.created_at) }}</time></div>
+            <div class="message-author">{{ item.role === 'user' ? '你' : 'BetterChatBI' }} <time>{{ dateText(item.created_at) }}</time></div>
             <div v-if="item.kind === 'text'" class="text-message">{{ item.payload.content }}</div>
             <AnalysisReport v-else-if="item.kind === 'analysis'" :report="item.payload" :session-id="currentId" />
             <div v-else-if="item.kind === 'query'" class="result-card">

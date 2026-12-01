@@ -2,11 +2,11 @@
 
 from fastapi.testclient import TestClient
 
-from mini.analysis.delegation import AnalysisService
-from mini.analysis.models import AnalysisConfig
-from mini.analysis.validation import submit_report
-from mini.web.api import create_app
-from mini.web.service import WebSessionService
+from betterchatbi.analysis.delegation import AnalysisService
+from betterchatbi.analysis.models import AnalysisConfig
+from betterchatbi.analysis.validation import submit_report
+from betterchatbi.web.api import create_app
+from betterchatbi.web.service import WebSessionService
 from tests.test_agent_graph import FakeRoutingLLM
 from tests.test_analysis import contribution, fact
 from tests.test_analysis import runtime as runtime
@@ -27,7 +27,7 @@ def test_report_refresh_evidence_pagination_download_and_cross_session(
     session = service.create_session()["id"]
     runtime.session = session
     # Use a new run owned by this actual web session.
-    from mini.analysis.models import AnalysisTask
+    from betterchatbi.analysis.models import AnalysisTask
 
     runtime.run = runtime.store.create_run(
         session, 1, AnalysisTask(question="synthetic").model_dump()
@@ -88,7 +88,7 @@ def test_delete_session_cleans_artifacts_and_checkpoints(runtime, tmp_path):
     )
     session = service.create_session()["id"]
     runtime.session = session
-    from mini.analysis.models import AnalysisTask
+    from betterchatbi.analysis.models import AnalysisTask
 
     runtime.run = runtime.store.create_run(
         session, 1, AnalysisTask(question="delete synthetic").model_dump()
@@ -107,7 +107,7 @@ def test_archives_readable_and_deleted_when_new_analysis_disabled(
     runtime, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
-        "mini.analysis.delegation.load_analysis_service", lambda *args, **kwargs: None
+        "betterchatbi.analysis.delegation.load_analysis_service", lambda *args, **kwargs: None
     )
     service = WebSessionService(
         tmp_path / "disabled-web.sqlite",
@@ -117,7 +117,7 @@ def test_archives_readable_and_deleted_when_new_analysis_disabled(
     )
     session = service.create_session()["id"]
     runtime.session = session
-    from mini.analysis.models import AnalysisTask
+    from betterchatbi.analysis.models import AnalysisTask
 
     runtime.run = runtime.store.create_run(
         session, 1, AnalysisTask(question="archive").model_dump()

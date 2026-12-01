@@ -10,10 +10,10 @@ from langchain_core.messages import AIMessage
 
 from tests.test_agent_graph import FakeRoutingLLM, _tool_call
 from tests.test_text2sql_graph import _make_graph, _success
-from mini.query.schema_linking import QuestionInfo
-from mini.query.sql_quality import QualityScore
-from mini.web.api import create_app
-from mini.web.service import ServiceError, WebSessionService
+from betterchatbi.query.schema_linking import QuestionInfo
+from betterchatbi.query.sql_quality import QualityScore
+from betterchatbi.web.api import create_app
+from betterchatbi.web.service import ServiceError, WebSessionService
 
 
 def service_for(tmp_path, monkeypatch, responses, **child_options):
@@ -192,7 +192,7 @@ def test_interrupted_turn_requires_retry(tmp_path, monkeypatch):
 
     service, _ = service_for(tmp_path, monkeypatch, [])
     service.llm.responses = []
-    service.graph = __import__("mini.agents.main_graph", fromlist=["build_agent_graph"]).build_agent_graph(
+    service.graph = __import__("betterchatbi.agents.main_graph", fromlist=["build_agent_graph"]).build_agent_graph(
         FailingRouting([]), __import__("langgraph.checkpoint.sqlite", fromlist=["SqliteSaver"]).SqliteSaver(service.connection),
         service.history, lambda: None,
     )
@@ -203,7 +203,7 @@ def test_interrupted_turn_requires_retry(tmp_path, monkeypatch):
         assert service.get_session(session_id)["status"] == "interrupted"
         with pytest.raises(ServiceError, match="显式重试"):
             service.send_message(session_id, "再试", "next")
-        service.graph = __import__("mini.agents.main_graph", fromlist=["build_agent_graph"]).build_agent_graph(
+        service.graph = __import__("betterchatbi.agents.main_graph", fromlist=["build_agent_graph"]).build_agent_graph(
             FakeRoutingLLM([AIMessage(content="恢复成功")]),
             __import__("langgraph.checkpoint.sqlite", fromlist=["SqliteSaver"]).SqliteSaver(service.connection),
             service.history, lambda: None,
@@ -223,7 +223,7 @@ def test_busy_execution_keeps_history_readable(tmp_path, monkeypatch):
             return AIMessage(content="完成")
 
     service, _ = service_for(tmp_path, monkeypatch, [])
-    from mini.agents.main_graph import build_agent_graph
+    from betterchatbi.agents.main_graph import build_agent_graph
     from langgraph.checkpoint.sqlite import SqliteSaver
     service.graph = build_agent_graph(SlowRouting([]), SqliteSaver(service.connection),
                                       service.history, lambda: None)

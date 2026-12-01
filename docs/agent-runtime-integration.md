@@ -4,13 +4,13 @@
 
 ## 结构化输出
 
-`mini/runtime/structured.py` 定义提取、澄清、选表和评分的 Pydantic schema，并统一调用 LangChain `with_structured_output`。删除默认文本 JSON 解析与去代码围栏流程；实际字段存在性、候选表和业务含义仍单独验证。分析任务参数修复使用同一边界，保留最多两次修复、原用户问题优先和受控失败报告。
+`betterchatbi/runtime/structured.py` 定义提取、澄清、选表和评分的 Pydantic schema，并统一调用 LangChain `with_structured_output`。删除默认文本 JSON 解析与去代码围栏流程；实际字段存在性、候选表和业务含义仍单独验证。分析任务参数修复使用同一边界，保留最多两次修复、原用户问题优先和受控失败报告。
 
 真实验证发现当前 DeepSeek thinking 模式拒绝 function_calling 的强制 tool_choice（HTTP 400）。对 ChatDeepSeek 使用框架 JSON mode，显式提供 schema，再由框架/Pydantic 解析校验；其他模型默认 function_calling。不更改用户模型的 thinking 设置，不吞错回退到手工 JSON 解析。评分 schema 结构合法不代表质量分数已校准。
 
 ## 上下文管理
 
-`mini/runtime/context.py` 使用 LangChain trim_messages 和 count_tokens_approximately，输入预算默认 16000 个估算 token，近期历史目标 6000；估算值不是模型服务端的精确 token 数。系统指令始终保留，当前完整用户轮次无法容纳时明确报错，不静默截断。清除孤立工具结果和不完整调用组，保留成对工具交互。
+`betterchatbi/runtime/context.py` 使用 LangChain trim_messages 和 count_tokens_approximately，输入预算默认 16000 个估算 token，近期历史目标 6000；估算值不是模型服务端的精确 token 数。系统指令始终保留，当前完整用户轮次无法容纳时明确报错，不静默截断。清除孤立工具结果和不完整调用组，保留成对工具交互。
 
 较早的已完成用户轮次调用模型压缩成结构化摘要，保留用户更正、约定、未完成事项和证据索引，不复制完整数据。摘要与已覆盖消息数量写回主图检查点；重启可以继续增量压缩，原消息不删除。摘要最长 6000 字，是背景而非业务证据。当前问题优先于摘要。
 

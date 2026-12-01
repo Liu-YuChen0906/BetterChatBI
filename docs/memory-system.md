@@ -18,7 +18,7 @@ CLI 和网页默认由服务端注入 local-owner 身份，因此同一存储文
 
 这是本地单人模式，不是多人认证系统；不要直接把当前 API 公开给多人使用。多用户部署需接入认证并在服务端提供用户身份，同时给会话 API 增加所有权校验。
 
-配置由 mini/runtime/memory_config.py 管理；宿主可传 MemoryConfig，自定义容量、长度、召回条数与衰减半衰期。命令行和网页支持环境变量：
+配置由 betterchatbi/runtime/memory_config.py 管理；宿主可传 MemoryConfig，自定义容量、长度、召回条数与衰减半衰期。命令行和网页支持环境变量：
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|

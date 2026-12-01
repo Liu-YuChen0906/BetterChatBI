@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from mini.query.catalog import FileCatalog
-from mini.query.database import ExecutionOutcome, create_adapter, empty_result, register_adapter
-from mini.query.postgres_adapter import PostgreSQLAdapter
-from mini.query.sqlite_adapter import SQLiteAdapter
+from betterchatbi.query.catalog import FileCatalog
+from betterchatbi.query.database import ExecutionOutcome, create_adapter, empty_result, register_adapter
+from betterchatbi.query.postgres_adapter import PostgreSQLAdapter
+from betterchatbi.query.sqlite_adapter import SQLiteAdapter
 
 
 def test_sqlite_adapter_and_query_guard(tmp_path):
@@ -69,7 +69,7 @@ def test_postgres_configuration_and_examples(tmp_path, monkeypatch):
     monkeypatch.delenv("TEST_MINI_DATABASE_URL")
     with pytest.raises(ValueError, match="未设置"):
         create_adapter({"database": {"type": "postgres", "url_env": "TEST_MINI_DATABASE_URL"}}, tmp_path)
-    catalog = FileCatalog(Path(__file__).resolve().parents[1] / "catalog_data")
+    catalog = FileCatalog(Path(__file__).resolve().parents[1] / "data" / "tracking_orders" / "catalog")
     examples = catalog.get_sql_examples("postgres")
     assert any("CURRENT_DATE - INTERVAL '30 days'" in sql for _, sql, _ in examples)
     assert catalog.get_sql_example_questions() == [question for question, _, _ in catalog.get_sql_examples()]
@@ -83,7 +83,7 @@ def test_postgres_integration():
     from psycopg import sql as pg_sql
 
     dsn = os.environ["TEST_POSTGRES_DSN"]
-    catalog = FileCatalog(Path(__file__).resolve().parents[1] / "catalog_data")
+    catalog = FileCatalog(Path(__file__).resolve().parents[1] / "data" / "tracking_orders" / "catalog")
     tables = catalog.get_table_list()
     with psycopg.connect(dsn) as connection:
         with connection.cursor() as cursor:

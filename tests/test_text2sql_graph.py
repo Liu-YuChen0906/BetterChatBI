@@ -6,13 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mini.agents import text2sql_graph
-from mini.query.database import ExecutionOutcome
+from betterchatbi.agents import text2sql_graph
+from betterchatbi.query.database import ExecutionOutcome
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
-from mini.query.schema_linking import LinkResult, QuestionInfo, SelectedTable, extract_question_for_graph
-from mini.query.sql_quality import QualityScore, score_sql
+from betterchatbi.query.schema_linking import LinkResult, QuestionInfo, SelectedTable, extract_question_for_graph
+from betterchatbi.query.sql_quality import QualityScore, score_sql
 
 
 def _success():
@@ -84,7 +84,7 @@ def _make_graph(tmp_path, monkeypatch, *, extracts=None, sqls=None, results=None
         calls["context"].append(link)
         return "Table: Orders"
 
-    def draft(question, context, previous, feedback, llm):
+    def draft(question, context, previous, feedback, llm, *, original_question, clarification_answers):
         calls["drafted"].append((question, feedback))
         return {"source": "订单", "metrics": [feedback or question], "filters": [],
                 "grouping": [], "ordering": [], "limit": None}
@@ -178,7 +178,7 @@ def test_normal_flow_extracts_only_once(tmp_path, monkeypatch):
 def test_business_dsl_source_is_normalized_before_review(tmp_path, monkeypatch, source, expected):
     from langchain_core.output_parsers import PydanticOutputParser
     from langchain_core.runnables import RunnableLambda
-    from mini.query.business_dsl import DSL_DRAFT_ERROR, draft_business_dsl
+    from betterchatbi.query.business_dsl import DSL_DRAFT_ERROR, draft_business_dsl
 
     class Model:
         def with_structured_output(self, schema, **kwargs):
@@ -190,8 +190,8 @@ def test_business_dsl_source_is_normalized_before_review(tmp_path, monkeypatch, 
 
     graph, connection, calls = _make_graph(tmp_path, monkeypatch)
     monkeypatch.setattr(text2sql_graph, "draft_business_dsl",
-                        lambda question, context, previous, feedback, _: draft_business_dsl(
-                            question, context, previous, feedback, Model()))
+                        lambda question, context, previous, feedback, _, **inputs: draft_business_dsl(
+                            question, context, previous, feedback, Model(), **inputs))
     config = {"configurable": {"thread_id": "source-format"}}
     try:
         state = graph.invoke(text2sql_graph.new_text2sql_turn("2025 年每月已付款订单数"), config)
@@ -205,6 +205,52 @@ def test_business_dsl_source_is_normalized_before_review(tmp_path, monkeypatch, 
             assert review["dsl"]["source"] == expected
             assert approve_dsl(graph, state, config)["status"] == "success"
             assert expected in calls["generated"][0]
+    finally:
+        connection.close()
+
+
+def test_dsl_receives_original_definitions_after_lossy_rewrite(tmp_path, monkeypatch):
+    from langchain_core.runnables import RunnableLambda
+    from betterchatbi.query.business_dsl import draft_business_dsl
+
+    rewrite = "Compute average powers for male and female heroes with a documented full name."
+    original = (
+        "Return only two average power counts.\n\nReference context from the benchmark:\n"
+        "A full name includes a first and last name. Exclude mononyms and aliases."
+    )
+    answer = "Include heroes with no power records."
+
+    def produce_dsl(messages):
+        payload = json.loads(messages[-1].content)
+        assert payload["原始输入"] == original
+        assert payload["改写后的查数需求"] == rewrite
+        assert payload["用户的澄清回答"] == [answer]
+        return {
+            "source": "英雄档案和超能力记录",
+            "metrics": ["只返回男女两个平均值"],
+            "filters": ["排除单名和别名", "没有超能力记录的英雄也计入"],
+            "grouping": ["按性别分别统计"],
+            "ordering": [],
+            "limit": None,
+        }
+
+    model = SimpleNamespace(with_structured_output=lambda *args, **kwargs: RunnableLambda(produce_dsl))
+    graph, connection, calls = _make_graph(
+        tmp_path, monkeypatch,
+        extracts=[(None, "Include heroes without power records?"), (QuestionInfo(rewrite, [], [], []), None)],
+    )
+    monkeypatch.setattr(text2sql_graph, "draft_business_dsl",
+                        lambda question, context, previous, feedback, _, **inputs: draft_business_dsl(
+                            question, context, previous, feedback, model, **inputs))
+    config = {"configurable": {"thread_id": "original-definition"}}
+    try:
+        state = graph.invoke(text2sql_graph.new_text2sql_turn(original), config)
+        assert state["__interrupt__"][0].value["kind"] == "clarification"
+        state = graph.invoke(Command(resume=answer), config)
+        assert state["__interrupt__"][0].value["dsl"]["filters"][0] == "排除单名和别名"
+        assert approve_dsl(graph, state, config)["status"] == "success"
+        assert "排除单名和别名" in calls["generated"][0]
+        assert "只返回男女两个平均值" in calls["generated"][0]
     finally:
         connection.close()
 
