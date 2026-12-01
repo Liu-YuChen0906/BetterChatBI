@@ -21,34 +21,96 @@
 ## 🧭 一个问题，怎样走到结果
 
 ```mermaid
-flowchart TD
-    Input[网页 / CLI：用户问题] --> Agent[主 Agent：理解消息、选择工具]
-    Agent -->|普通交流| Chat[文字回复]
-    Agent -->|偏好与约定| Memory[记忆工具]
-    Memory --> Agent
-    Agent -->|简单查数：run_text2sql| Extract[提取问题 · 必要时暂停澄清]
-    Extract --> Link[选表选字段 · 校验真实结构]
-    Link --> Context[整理业务规则与相似 SQL 示例]
-    Context --> DSL[起草业务查询清单]
-    DSL --> Confirm[用户确认 / 修改 / 取消]
-    Confirm -->|确认| SQL[生成 SQL]
-    SQL --> Execute[只读执行]
-    Execute -->|可修复错误，最多 3 次| Repair[根据错误修复 SQL]
-    Repair --> Execute
-    Execute -->|成功| Score[模型评分 · 低评分或不可用时人工审核]
-    Score -->|完成或批准| Result[保存成功记录 · 展示 SQL 与结果表]
-    Agent -.->|可选：data_analysis| Analysis[多步分析 · 固定统计 / Docker Python]
-    Analysis --> Evidence[校验报告 · 展示执行证据]
+---
+config:
+  flowchart:
+    nodeSpacing: 32
+    rankSpacing: 28
+    padding: 12
+    subGraphTitleMargin:
+      bottom: 14
+---
+flowchart TB
+    Input(["用户提问 · Web / CLI"]) --> Agent["主 Agent"]
+    Agent -->|日常对话| Chat(["文字回复"])
+    Agent <-->|偏好与约定| Memory["记忆工具"]
+    Agent -->|简单查数| Direct["run_text2sql"]
+    Agent -->|复杂分析 · 可选| Analyst["数据分析 Agent"]
+    Analyst --> Tool["query_dataset · 按步骤取数"]
 
-    classDef human fill:#fff5d6,stroke:#c98b16,color:#604100;
-    classDef output fill:#e4f8f0,stroke:#27a478,color:#14533e;
-    class Confirm human;
-    class Result,Evidence output;
+    subgraph TextSQL["共享 Text2SQL 子图"]
+        direction TB
+        Extract["改写问题 · 必要时澄清"]
+        Retrieve["多路召回 · 选表、选字段"]
+        Confirm["业务查询清单 · 用户确认"]
+        Execute["生成 SQL · 只读执行"]
+        Review["结果评分 · 必要时人工审核"]
+        Extract --> Retrieve --> Confirm -->|确认| Execute -->|执行成功| Review
+    end
+
+    Direct --> Extract
+    Tool --> Extract
+    Review -->|简单查数| Result(["SQL 与结果表"])
+    Review -->|分析取数| Dataset["数据快照 · SQL 执行证据"]
+    Dataset --> Compute["固定统计 / Docker Python"]
+    Compute --> Report(["分析报告 · 可追溯证据"])
+
+    classDef agent fill:#e3edff,stroke:#5279bf,color:#193a70,stroke-width:1.5px
+    classDef query fill:#f0ebff,stroke:#8063bc,color:#412776
+    classDef human fill:#fff2d8,stroke:#b47b25,color:#654214
+    classDef analysis fill:#e2f5f3,stroke:#438d84,color:#184942
+    classDef output fill:#e8f4e7,stroke:#52845a,color:#23492c
+    class Input,Agent,Direct,Memory agent
+    class Extract,Retrieve,Execute query
+    class Confirm,Review human
+    class Analyst,Tool,Dataset,Compute analysis
+    class Chat,Result,Report output
+    style TextSQL fill:transparent,stroke:#8063bc,stroke-width:1.5px
 ```
 
 例如，先问「列出每位客户的姓名和订单数量」，确认业务清单后查看 SQL 与结果，再追问「只看订单数量最多的前 10 位客户」。
 
-默认简单查询最多返回 **100 行**，SQL 执行时间默认 **2 秒**；结果行数上限不限制聚合查询的扫描量。成功后的模型评分低于 **0.7** 或评分不可用时进入人工审核，分数不代表准确率。
+默认简单查询最多返回 **100 行**，SQL 执行时间默认 **2 秒**。聚合查询仍可能扫描更多行。可修复的 SQL 失败最多重试 **3 次**。模型评分低于 **0.7** 或评分不可用时进入人工审核，准确性仍需结合业务口径判断。
+
+### Text2SQL 的多路召回
+
+字段和真实取值的命中共同决定候选表。示例召回分两步，选表前检索相似问题用了哪些表，选表后检索相似问题的 SQL 写法。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 32
+    rankSpacing: 28
+    padding: 12
+---
+flowchart TB
+    Input(["改写问题 · 关键词 · 筛选词"])
+    Input --> Fields["字段召回<br/>Chroma 向量 + 文本匹配"]
+    Input --> Values["真实取值召回<br/>本地索引 / Elasticsearch"]
+    Fields -->|命中字段| Candidates["合并候选表 · 校验结构"]
+    Values -->|表 · 字段 · 原始值| Candidates
+    Candidates --> TableExamples["选表示例<br/>按候选表过滤"]
+    TableExamples --> Pick["选择并校验表与字段"]
+    Pick --> SQLExamples["SQL 示例<br/>按已选表和 SQL 方言过滤"]
+    SQLExamples --> Context(["SQL 上下文<br/>字段 · 规则 · 取值 · 示例"])
+
+    classDef retrieval fill:#e3edff,stroke:#5279bf,color:#193a70
+    classDef examples fill:#f0ebff,stroke:#8063bc,color:#412776
+    classDef context fill:#e2f5f3,stroke:#438d84,color:#184942
+    class Fields,Values retrieval
+    class TableExamples,SQLExamples examples
+    class Candidates,Pick,Context context
+```
+
+| 召回路径 | 输入与用途 |
+| --- | --- |
+| 字段 | 用关键词、维度和指标找字段。合并 Chroma 相似度命中与 Catalog 字段名、别名等文本命中。 |
+| 真实取值 | 从 SQLite 白名单字段提取去重值，按原问题、改写后的问题和筛选词匹配。例如 `Alameda Unified` 可以命中学校库的 `schools.District`。命中的字段可以补进候选表，已选字段的原始值进入生成上下文。 |
+| 选表示例 | 在选表前用 Chroma MMR 选取相似且多样的示例，仅保留示例中的表都在候选集内的结果。 |
+| SQL 示例 | 在选表后按当前方言取示例，再用 Chroma MMR 召回。示例的表标签和 SQL 中引用的表都需要落在已选表内。 |
+
+学校库目前提供字段和真实取值索引，两类示例留空时，流程继续使用已检索到的表字段和业务规则。 [选库与字段取值召回](docs/多库选择与真实取值召回.md)
 
 <a id="quickstart"></a>
 
@@ -191,6 +253,8 @@ CLI 和 Web 在 `var/checkpoints/` 中分别使用 `checkpoints.sqlite` 和 `web
 ## 🧪 可选：从查数到有执行证据的分析
 
 `analysis.enabled` 默认关闭。启用后，主 Agent 可以将多步任务交给 DeepAgents 分析分支，使用固定统计工具或受限 Docker Python，并保存数据、计算与报告之间的引用关系。
+
+分析需要新数据时，通过 `query_dataset` 在当前会话的数据源上调用同一个 Text2SQL 子图。澄清、业务口径确认和必要的 SQL 审核都可以暂停等待用户。取数成功后，SQL 执行证据和数据快照返回给分析 Agent，供后续统计、Python 计算和报告引用。 [分析取数工具](betterchatbi/analysis/tools/runtime.py)
 
 **当前固定计算范围：** 描述统计、两期对比、每日趋势、单维可加总贡献分解、相关分析与历史滚动 z-score。Python 产物包括结构化数据和 PNG。
 
